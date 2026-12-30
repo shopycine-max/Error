@@ -544,31 +544,37 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
 
 
 # ==============================================================================
-# BACKTESTING ENGINE: HISTORICAL SERIAL NO. 1 ROADMAP
+# BACKTESTING ENGINE: HISTORICAL SERIAL NO. 1 ROADMAP (VERSION 2)
 # ==============================================================================
-def run_3month_backtest(master_data, backtest_days=60):
+def run_3month_backtest(
+    master_data,
+    backtest_days=60,
+    volume_multiplier=2.2,
+    rsi_filter=58,
+    turnover_limit=3,
+):
   if not master_data:
     return pd.DataFrame()
 
   all_dates = set()
   for ticker, df in master_data.items():
-    if len(df) >= 200:
+    if len(df) >= 50:
       all_dates.update(df.index.tolist())
 
   sorted_dates = sorted(list(all_dates))
   if len(sorted_dates) < backtest_days:
-    test_dates = sorted_dates[200:] if len(sorted_dates) > 200 else sorted_dates
+    test_dates = sorted_dates[50:] if len(sorted_dates) > 50 else sorted_dates
   else:
     test_dates = sorted_dates[-backtest_days:]
 
   daily_candidates = {d: [] for d in test_dates}
 
   for ticker, df in master_data.items():
-    if len(df) < 200:
+    if len(df) < 50:
       continue
 
     df_calc = df.copy().dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume'])
-    if len(df_calc) < 200:
+    if len(df_calc) < 50:
       continue
 
     df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
@@ -585,8 +591,6 @@ def run_3month_backtest(master_data, backtest_days=60):
     df_calc['Accum_Ratio_10d'] = up_vol_10 / (down_vol_10 + 1e-10)
 
     df_calc['EMA_20'] = df_calc['Close'].ewm(span=20, adjust=False).mean()
-    df_calc['EMA_50'] = df_calc['Close'].ewm(span=50, adjust=False).mean()
-    df_calc['EMA_200'] = df_calc['Close'].ewm(span=200, adjust=False).mean()
 
     delta = df_calc['Close'].diff()
     gain = delta.clip(lower=0)
@@ -601,21 +605,18 @@ def run_3month_backtest(master_data, backtest_days=60):
     candle_range = df_calc['High'] - df_calc['Low']
     real_body_top = df_calc[['Open', 'Close']].max(axis=1)
     upper_wick = df_calc['High'] - real_body_top
-
     df_calc['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
 
-    cond_no_wick = df_calc['Wick_Ratio'] <= 0.20
+    # --- VERSION 2 BACKTEST LOGIC ---
+    cond_no_wick = df_calc['Wick_Ratio'] <= 0.25
     cond1 = df_calc['Close'] >= 20
-    cond2 = (df_calc['Pct_Change'] >= 2.0) & (df_calc['Pct_Change'] <= 12.0)
-    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * 3.0)
+    cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
+    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * volume_multiplier)
     cond4 = df_calc['Return_20d'] >= 2.0
-    cond5 = df_calc['Turnover'] > (3 * 10000000)
-    cond8 = (df_calc['RSI'] > 62) & (df_calc['RSI'] <= 75)
-    cond9 = (df_calc['Close'] > df_calc['EMA_20']) & (
-        df_calc['EMA_20'] > df_calc['EMA_50']
-    )
-    cond_accum = df_calc['Accum_Ratio_10d'] >= 1.8
-    cond_ema200 = df_calc['Close'] >= (df_calc['EMA_200'] * 1.10)
+    cond5 = df_calc['Turnover'] > (turnover_limit * 10000000)
+    cond8 = (df_calc['RSI'] >= rsi_filter) & (df_calc['RSI'] <= 75)
+    cond9 = df_calc['Close'] > df_calc['EMA_20']
+    cond_accum = df_calc['Accum_Ratio_10d'] >= 1.5
 
     df_calc['Signal'] = (
         cond1
@@ -627,7 +628,6 @@ def run_3month_backtest(master_data, backtest_days=60):
         & cond9
         & cond_accum
         & cond_no_wick
-        & cond_ema200
     )
 
     signal_indices = df_calc[df_calc['Signal']].index
@@ -665,15 +665,18 @@ def run_3month_backtest(master_data, backtest_days=60):
           ((entry - day_low) / day_range * 100) if day_range > 0 else 50
       )
 
+      rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
+      is_ultimate = close_pos >= 90.0 and vol_spike >= 2.5
+
       if (
-          close_pos > 87
-          and (150 < buying_surge_pct < 900)
-          and (3.0 <= vol_spike < 9.5)
-          and (1.8 < accum_ratio < 15.0)
-          and (float(row['RSI']) > 62)
+          is_ultimate
+          and close_pos > 80
+          and buying_surge_pct > 120
+          and vol_spike > 2.2
+          and accum_ratio > 1.6
+          and (58 <= rsi_val <= 72)
       ):
-        bonus_score = 30 if (close_pos >= 87.0 and vol_spike >= 3.0) else 0
-        rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
+        bonus_score = 30
         total_score = round(
             rsi_val
             + (vol_spike * 5)
@@ -1292,10 +1295,10 @@ def run_streamlit_app():
         )
 
   with tab2:
-    st.subheader('📜 3-Month Backtested History (Rank #1 Roadmap Stocks)')
+    st.subheader('📜 3-Month Backtested History (Rank #1 Roadmap Stocks - V2)')
     st.caption(
-        'Har trading day market close par Roadmap me Serial No. 1 par rehne'
-        ' wale stock ka High Win-Rate Backtest Report (Based on Next Day PnL%).'
+        'Har trading day market close par Version 2 Roadmap me Serial No. 1 par'
+        ' rehne wale stock ka Backtest Report (Based on Next Day PnL%).'
     )
 
     if 'master_market_data' not in st.session_state:
@@ -1303,9 +1306,15 @@ def run_streamlit_app():
     else:
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
         with st.spinner(
-            'Pichle 3 mahine ka Serial #1 history evaluate ho raha hai...'
+            'Pichle 3 mahine ka Version 2 Serial #1 history evaluate ho raha'
+            ' hai...'
         ):
-          bt_df = run_3month_backtest(st.session_state['master_market_data'])
+          bt_df = run_3month_backtest(
+              st.session_state['master_market_data'],
+              volume_multiplier=2.2,
+              rsi_filter=58,
+              turnover_limit=min_turnover,
+          )
           st.session_state['backtest_history'] = bt_df
 
       bt_history = st.session_state.get('backtest_history', pd.DataFrame())
