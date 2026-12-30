@@ -215,56 +215,16 @@ def fetch_nifty_market_status():
 
 def fetch_mega_nse_universe():
   fallback = [
-      'ADANIENT.NS',
-      'ADANIPORTS.NS',
-      'APOLLOHOSP.NS',
-      'ASIANPAINT.NS',
-      'AXISBANK.NS',
-      'BAJAJ-AUTO.NS',
-      'BAJFINANCE.NS',
-      'BAJAJFINSV.NS',
-      'BPCL.NS',
-      'BHARTIARTL.NS',
-      'BRITANNIA.NS',
-      'CIPLA.NS',
-      'COALINDIA.NS',
-      'DIVISLAB.NS',
-      'DRREDDY.NS',
-      'EICHERMOT.NS',
-      'GRASIM.NS',
-      'HCLTECH.NS',
-      'HDFCBANK.NS',
-      'HDFCLIFE.NS',
-      'HEROMOTOCO.NS',
-      'HINDALCO.NS',
-      'HINDUNILVR.NS',
-      'ICICIBANK.NS',
-      'ITC.NS',
-      'INDUSINDBK.NS',
-      'INFY.NS',
-      'JSWSTEEL.NS',
-      'KOTAKBANK.NS',
-      'LTIM.NS',
-      'LT.NS',
-      'M&M.NS',
-      'MARUTI.NS',
-      'NTPC.NS',
-      'NESTLEIND.NS',
-      'ONGC.NS',
-      'POWERGRID.NS',
-      'RELIANCE.NS',
-      'SBILIFE.NS',
-      'SBIN.NS',
-      'SUNPHARMA.NS',
-      'TATACONSUM.NS',
-      'TCS.NS',
-      'TATAMOTORS.NS',
-      'TATASTEEL.NS',
-      'TECHM.NS',
-      'TITAN.NS',
-      'UPL.NS',
-      'ULTRACEMCO.NS',
-      'WIPRO.NS',
+      'ADANIENT.NS', 'ADANIPORTS.NS', 'APOLLOHOSP.NS', 'ASIANPAINT.NS', 'AXISBANK.NS',
+      'BAJAJ-AUTO.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'BPCL.NS', 'BHARTIARTL.NS',
+      'BRITANNIA.NS', 'CIPLA.NS', 'COALINDIA.NS', 'DIVISLAB.NS', 'DRREDDY.NS',
+      'EICHERMOT.NS', 'GRASIM.NS', 'HCLTECH.NS', 'HDFCBANK.NS', 'HDFCLIFE.NS',
+      'HEROMOTOCO.NS', 'HINDALCO.NS', 'HINDUNILVR.NS', 'ICICIBANK.NS', 'ITC.NS',
+      'INDUSINDBK.NS', 'INFY.NS', 'JSWSTEEL.NS', 'KOTAKBANK.NS', 'LTIM.NS', 'LT.NS',
+      'M&M.NS', 'MARUTI.NS', 'NTPC.NS', 'NESTLEIND.NS', 'ONGC.NS', 'POWERGRID.NS',
+      'RELIANCE.NS', 'SBILIFE.NS', 'SBIN.NS', 'SUNPHARMA.NS', 'TATACONSUM.NS',
+      'TCS.NS', 'TATAMOTORS.NS', 'TATASTEEL.NS', 'TECHM.NS', 'TITAN.NS',
+      'UPL.NS', 'ULTRACEMCO.NS', 'WIPRO.NS',
   ]
   try:
     if os.path.exists('EQUITY_L.csv'):
@@ -285,13 +245,13 @@ def fetch_mega_nse_universe():
 def analyze_single_ticker(
     ticker,
     df,
-    volume_multiplier=2.2,
-    rsi_filter=58,
-    turnover_limit=3,
+    volume_multiplier=3.0,
+    rsi_filter=60,
+    turnover_limit=10,
     formula_version='Version 2',
 ):
   try:
-    req_len = 200 if 'Version 3' in formula_version else 50
+    req_len = 200 if 'Version 3' in formula_version else 60
     if len(df) < req_len:
       return None
 
@@ -337,6 +297,9 @@ def analyze_single_ticker(
     upper_wick = df['High'] - real_body_top
     df['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
 
+    day_range = df['High'] - df['Low']
+    df['Close_Pos'] = ((df['Close'] - df['Low']) / (day_range + 1e-10)) * 100
+
     # --- VERSION 3 SPECIFIC LOGIC ---
     if 'Version 3' in formula_version:
       cond_no_wick = df['Wick_Ratio'] <= 0.20
@@ -351,16 +314,8 @@ def analyze_single_ticker(
       cond_ema200 = df['Close'] >= (df['EMA_200'] * 1.10)
 
       df['Signal'] = (
-          cond1
-          & cond2
-          & cond3
-          & cond4
-          & cond5
-          & cond8
-          & cond9
-          & cond_accum
-          & cond_no_wick
-          & cond_ema200
+          cond1 & cond2 & cond3 & cond4 & cond5 & cond8 & cond9
+          & cond_accum & cond_no_wick & cond_ema200
       )
     # --- VERSION 1 LOGIC ---
     elif 'Version 1' in formula_version or formula_version == 'v1':
@@ -378,41 +333,34 @@ def analyze_single_ticker(
       cond_accum = df['Accum_Ratio_10d'] >= 1.5
 
       df['Signal'] = (
-          cond1
-          & cond2
-          & cond3
-          & cond4
-          & cond5
-          & cond7
-          & cond8
-          & cond9
-          & cond10
-          & cond12
-          & cond_accum
-          & cond_no_wick
+          cond1 & cond2 & cond3 & cond4 & cond5 & cond7 & cond8 & cond9
+          & cond10 & cond12 & cond_accum & cond_no_wick
       )
-    # --- VERSION 2 LOGIC ---
+    # --- STRICT VERSION 2 LOGIC ---
     else:
-      cond_no_wick = df['Wick_Ratio'] <= 0.25
-      cond1 = df['Close'] >= 20
-      cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
-      cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
-      cond4 = df['Return_20d'] >= 2.0
-      cond5 = df['Turnover'] > (turnover_limit * 10000000)
-      cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
-      cond9 = df['Close'] > df['EMA_20']
-      cond_accum = df['Accum_Ratio_10d'] >= 1.5
+      eff_vol_mult = max(float(volume_multiplier), 3.0)
+      eff_rsi_min = max(float(rsi_filter), 60.0)
+      eff_turnover_cr = max(float(turnover_limit), 10.0)
+
+      cond_no_wick = df['Wick_Ratio'] <= 0.15
+      cond_close_pos = df['Close_Pos'] >= 92.0
+      cond1 = df['Close'] >= 50
+      cond2 = (df['Pct_Change'] >= 3.0) & (df['Pct_Change'] <= 9.0)
+      cond3 = (df['Volume'] > (df['Vol_SMA20'] * eff_vol_mult)) & (
+          df['Volume'] < (df['Vol_SMA20'] * 9.0)
+      )
+      cond4 = df['Return_20d'] >= 5.0
+      cond5 = df['Turnover'] > (eff_turnover_cr * 10000000)
+      cond8 = (df['RSI'] >= eff_rsi_min) & (df['RSI'] <= 72.0)
+      cond9 = (df['Close'] > df['EMA_20']) & (df['EMA_20'] > df['EMA_50'])
+      cond12 = df['Close'] <= (df['EMA_20'] * 1.10)
+      cond_accum = (df['Accum_Ratio_10d'] >= 2.2) & (
+          df['Accum_Ratio_10d'] <= 12.0
+      )
 
       df['Signal'] = (
-          cond1
-          & cond2
-          & cond3
-          & cond4
-          & cond5
-          & cond8
-          & cond9
-          & cond_accum
-          & cond_no_wick
+          cond1 & cond2 & cond3 & cond4 & cond5 & cond8 & cond9 & cond12
+          & cond_accum & cond_no_wick & cond_close_pos
       )
 
     is_signal = (
@@ -443,15 +391,9 @@ def analyze_single_ticker(
           if pd.notna(df['Accum_Ratio_10d'].values[-1])
           else 1.0
       )
+      close_pos = float(df['Close_Pos'].values[-1])
 
-      day_high = float(df['High'].values[-1])
-      day_low = float(df['Low'].values[-1])
-      day_range = day_high - day_low
-      close_pos = (
-          ((entry - day_low) / day_range * 100) if day_range > 0 else 50
-      )
-
-      threshold_pos = 87.0 if 'Version 3' in formula_version else 90.0
+      threshold_pos = 87.0 if 'Version 3' in formula_version else 92.0
 
       if close_pos >= threshold_pos and buying_surge_pct >= 200.0:
         exec_rank = '🥇 Rank 1 (Top Winner)'
@@ -467,10 +409,10 @@ def analyze_single_ticker(
         exec_condition = f'15-Min Candle Close above ₹{round(entry, 2)}'
 
       bonus_score = 0
-      if close_pos >= threshold_pos and vol_spike >= 2.5:
+      if close_pos >= threshold_pos and vol_spike >= 3.0:
         alert_type = '⭐ Ultimate Explosive Setup'
         bonus_score = 30
-      elif accum_ratio >= 2.0 and vol_spike >= 2.0:
+      elif accum_ratio >= 2.2 and vol_spike >= 2.5:
         alert_type = '🔥 Massive Heavy Buying'
       elif accum_ratio >= 1.8:
         alert_type = '🧱 Steady Accumulation'
@@ -527,11 +469,15 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
     )
     cond_rsi = (df['RSI'] > 62) & (df['RSI'] <= 75)
   else:
-    cond_cont = df['Continuation Score (%)'] > 80
-    cond_surge = df['Massive Buying Surge (%)'] > 120
-    cond_vol = df['Vol Spike (x)'] > 2.2
-    cond_accum = df['Accum Ratio (10d)'] > 1.6
-    cond_rsi = (df['RSI'] >= 58) & (df['RSI'] <= 72)
+    cond_cont = df['Continuation Score (%)'] >= 92.0
+    cond_surge = (df['Massive Buying Surge (%)'] >= 200.0) & (
+        df['Massive Buying Surge (%)'] < 800.0
+    )
+    cond_vol = (df['Vol Spike (x)'] >= 3.0) & (df['Vol Spike (x)'] < 9.0)
+    cond_accum = (df['Accum Ratio (10d)'] >= 2.2) & (
+        df['Accum Ratio (10d)'] <= 12.0
+    )
+    cond_rsi = (df['RSI'] >= 60.0) & (df['RSI'] <= 72.0)
 
   ideal_df = df[
       cond_alert & cond_cont & cond_surge & cond_vol & cond_accum & cond_rsi
@@ -544,37 +490,41 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
 
 
 # ==============================================================================
-# BACKTESTING ENGINE: HISTORICAL SERIAL NO. 1 ROADMAP (VERSION 2)
+# BACKTESTING ENGINE: HISTORICAL SERIAL NO. 1 ROADMAP (STRICT VERSION 2)
 # ==============================================================================
 def run_3month_backtest(
     master_data,
     backtest_days=60,
-    volume_multiplier=2.2,
-    rsi_filter=58,
-    turnover_limit=3,
+    volume_multiplier=3.0,
+    rsi_filter=60,
+    turnover_limit=10,
 ):
   if not master_data:
     return pd.DataFrame()
 
   all_dates = set()
   for ticker, df in master_data.items():
-    if len(df) >= 50:
+    if len(df) >= 60:
       all_dates.update(df.index.tolist())
 
   sorted_dates = sorted(list(all_dates))
   if len(sorted_dates) < backtest_days:
-    test_dates = sorted_dates[50:] if len(sorted_dates) > 50 else sorted_dates
+    test_dates = sorted_dates[60:] if len(sorted_dates) > 60 else sorted_dates
   else:
     test_dates = sorted_dates[-backtest_days:]
 
   daily_candidates = {d: [] for d in test_dates}
 
+  eff_vol_mult = max(float(volume_multiplier), 3.0)
+  eff_rsi_min = max(float(rsi_filter), 60.0)
+  eff_turnover_cr = max(float(turnover_limit), 10.0)
+
   for ticker, df in master_data.items():
-    if len(df) < 50:
+    if len(df) < 60:
       continue
 
     df_calc = df.copy().dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume'])
-    if len(df_calc) < 50:
+    if len(df_calc) < 60:
       continue
 
     df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
@@ -591,6 +541,7 @@ def run_3month_backtest(
     df_calc['Accum_Ratio_10d'] = up_vol_10 / (down_vol_10 + 1e-10)
 
     df_calc['EMA_20'] = df_calc['Close'].ewm(span=20, adjust=False).mean()
+    df_calc['EMA_50'] = df_calc['Close'].ewm(span=50, adjust=False).mean()
 
     delta = df_calc['Close'].diff()
     gain = delta.clip(lower=0)
@@ -606,28 +557,32 @@ def run_3month_backtest(
     real_body_top = df_calc[['Open', 'Close']].max(axis=1)
     upper_wick = df_calc['High'] - real_body_top
     df_calc['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
+    df_calc['Close_Pos'] = (
+        (df_calc['Close'] - df_calc['Low']) / (candle_range + 1e-10)
+    ) * 100
 
-    # --- VERSION 2 BACKTEST LOGIC ---
-    cond_no_wick = df_calc['Wick_Ratio'] <= 0.25
-    cond1 = df_calc['Close'] >= 20
-    cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
-    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * volume_multiplier)
-    cond4 = df_calc['Return_20d'] >= 2.0
-    cond5 = df_calc['Turnover'] > (turnover_limit * 10000000)
-    cond8 = (df_calc['RSI'] >= rsi_filter) & (df_calc['RSI'] <= 75)
-    cond9 = df_calc['Close'] > df_calc['EMA_20']
-    cond_accum = df_calc['Accum_Ratio_10d'] >= 1.5
+    # --- STRICT VERSION 2 BACKTEST LOGIC ---
+    cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
+    cond_close_pos = df_calc['Close_Pos'] >= 92.0
+    cond1 = df_calc['Close'] >= 50
+    cond2 = (df_calc['Pct_Change'] >= 3.0) & (df_calc['Pct_Change'] <= 9.0)
+    cond3 = (df_calc['Volume'] > (df_calc['Vol_SMA20'] * eff_vol_mult)) & (
+        df_calc['Volume'] < (df_calc['Vol_SMA20'] * 9.0)
+    )
+    cond4 = df_calc['Return_20d'] >= 5.0
+    cond5 = df_calc['Turnover'] > (eff_turnover_cr * 10000000)
+    cond8 = (df_calc['RSI'] >= eff_rsi_min) & (df_calc['RSI'] <= 72.0)
+    cond9 = (df_calc['Close'] > df_calc['EMA_20']) & (
+        df_calc['EMA_20'] > df_calc['EMA_50']
+    )
+    cond12 = df_calc['Close'] <= (df_calc['EMA_20'] * 1.10)
+    cond_accum = (df_calc['Accum_Ratio_10d'] >= 2.2) & (
+        df_calc['Accum_Ratio_10d'] <= 12.0
+    )
 
     df_calc['Signal'] = (
-        cond1
-        & cond2
-        & cond3
-        & cond4
-        & cond5
-        & cond8
-        & cond9
-        & cond_accum
-        & cond_no_wick
+        cond1 & cond2 & cond3 & cond4 & cond5 & cond8 & cond9 & cond12
+        & cond_accum & cond_no_wick & cond_close_pos
     )
 
     signal_indices = df_calc[df_calc['Signal']].index
@@ -657,75 +612,59 @@ def run_3month_backtest(
           if pd.notna(row['Accum_Ratio_10d'])
           else 1.0
       )
+      close_pos = float(row['Close_Pos'])
+      rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
 
-      day_high = float(row['High'])
-      day_low = float(row['Low'])
-      day_range = day_high - day_low
-      close_pos = (
-          ((entry - day_low) / day_range * 100) if day_range > 0 else 50
+      bonus_score = 30 if (close_pos >= 92.0 and vol_spike >= 3.0) else 0
+      total_score = round(
+          rsi_val
+          + (vol_spike * 5)
+          + (accum_ratio * 10)
+          + (close_pos / 2)
+          + bonus_score,
+          2,
       )
 
-      rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
-      is_ultimate = close_pos >= 90.0 and vol_spike >= 2.5
+      future_df = df_calc.iloc[idx + 1 : idx + 3]
+      max_future_high = (
+          future_df['High'].max() if not future_df.empty else entry
+      )
+      max_gain_pct = round(((max_future_high - entry) / entry) * 100, 2)
 
-      if (
-          is_ultimate
-          and close_pos > 80
-          and buying_surge_pct > 120
-          and vol_spike > 2.2
-          and accum_ratio > 1.6
-          and (58 <= rsi_val <= 72)
-      ):
-        bonus_score = 30
-        total_score = round(
-            rsi_val
-            + (vol_spike * 5)
-            + (accum_ratio * 10)
-            + (close_pos / 2)
-            + bonus_score,
-            2,
+      if idx + 1 < len(df_calc):
+        next_day = df_calc.iloc[idx + 1]
+        next_high = round(float(next_day['High']), 2)
+        next_low = round(float(next_day['Low']), 2)
+        next_pnl_pct = round(
+            ((float(next_day['Close']) - entry) / entry) * 100, 2
         )
+      else:
+        next_high = round(entry, 2)
+        next_low = round(entry, 2)
+        next_pnl_pct = 0.0
 
-        future_df = df_calc.iloc[idx + 1 : idx + 3]
-        max_future_high = (
-            future_df['High'].max() if not future_df.empty else entry
-        )
-        max_gain_pct = round(((max_future_high - entry) / entry) * 100, 2)
+      is_win = next_pnl_pct > 0
+      outcome = (
+          '🟢 Next Day Profit (+)' if is_win else '🔴 Next Day Loss (-)'
+      )
 
-        if idx + 1 < len(df_calc):
-          next_day = df_calc.iloc[idx + 1]
-          next_high = round(float(next_day['High']), 2)
-          next_low = round(float(next_day['Low']), 2)
-          next_pnl_pct = round(
-              ((float(next_day['Close']) - entry) / entry) * 100, 2
-          )
-        else:
-          next_high = round(entry, 2)
-          next_low = round(entry, 2)
-          next_pnl_pct = 0.0
-
-        is_win = next_pnl_pct > 0
-        outcome = (
-            '🟢 Next Day Profit (+)' if is_win else '🔴 Next Day Loss (-)'
-        )
-
-        daily_candidates[dt].append({
-            'Date': dt.strftime('%Y-%m-%d'),
-            'Serial #1 Symbol': ticker.replace('.NS', ''),
-            'Score': total_score,
-            'Entry Price (₹)': round(entry, 2),
-            'Stop Loss (₹)': round(sl, 2),
-            'Target Price (₹)': round(target, 2),
-            'Next High (₹)': next_high,
-            'Next Low (₹)': next_low,
-            'Next Day PnL (%)': f'{next_pnl_pct:+}%',
-            'RSI': round(rsi_val, 1),
-            'Vol Spike': f'{round(vol_spike, 1)}x',
-            'Accum Ratio (10d)': round(accum_ratio, 2),
-            'Massive Buying Surge (%)': round(buying_surge_pct, 1),
-            'Max Gain (Next 2 Days)': f'+{max_gain_pct}%',
-            'Outcome': outcome,
-        })
+      daily_candidates[dt].append({
+          'Date': dt.strftime('%Y-%m-%d'),
+          'Serial #1 Symbol': ticker.replace('.NS', ''),
+          'Score': total_score,
+          'Entry Price (₹)': round(entry, 2),
+          'Stop Loss (₹)': round(sl, 2),
+          'Target Price (₹)': round(target, 2),
+          'Next High (₹)': next_high,
+          'Next Low (₹)': next_low,
+          'Next Day PnL (%)': f'{next_pnl_pct:+}%',
+          'RSI': round(rsi_val, 1),
+          'Vol Spike': f'{round(vol_spike, 1)}x',
+          'Accum Ratio (10d)': round(accum_ratio, 2),
+          'Massive Buying Surge (%)': round(buying_surge_pct, 1),
+          'Max Gain (Next 2 Days)': f'+{max_gain_pct}%',
+          'Outcome': outcome,
+      })
 
   rank_1_history = []
   for dt in test_dates:
@@ -1044,15 +983,15 @@ def run_streamlit_app():
           'Version 3 (Weekly Breakout & High Win-Rate Filters)',
       ],
   )
-  default_rsi = 62 if 'Version 3' in formula_version else 58
+  default_rsi = 62 if 'Version 3' in formula_version else 60
   rsi_filter = st.sidebar.slider('Minimum RSI', 45, 80, default_rsi)
 
-  default_vol = 3.0 if 'Version 3' in formula_version else 2.2
+  default_vol = 3.0
   volume_multiplier = st.sidebar.slider(
       'Volume Shock Multiplier', 1.0, 5.0, default_vol, step=0.1
   )
   min_turnover = st.sidebar.number_input(
-      'Minimum Daily Turnover (₹ Crores)', min_value=1, max_value=50, value=3
+      'Minimum Daily Turnover (₹ Crores)', min_value=1, max_value=50, value=10
   )
 
   st.sidebar.markdown('---')
@@ -1297,8 +1236,9 @@ def run_streamlit_app():
   with tab2:
     st.subheader('📜 3-Month Backtested History (Rank #1 Roadmap Stocks - V2)')
     st.caption(
-        'Har trading day market close par Version 2 Roadmap me Serial No. 1 par'
-        ' rehne wale stock ka Backtest Report (Based on Next Day PnL%).'
+        'Har trading day market close par Strict Version 2 Roadmap me Serial'
+        ' No. 1 par rehne wale stock ka Backtest Report (Based on Next Day'
+        ' PnL%).'
     )
 
     if 'master_market_data' not in st.session_state:
@@ -1306,13 +1246,13 @@ def run_streamlit_app():
     else:
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
         with st.spinner(
-            'Pichle 3 mahine ka Version 2 Serial #1 history evaluate ho raha'
-            ' hai...'
+            'Pichle 3 mahine ka Strict Version 2 Serial #1 history evaluate ho'
+            ' raha hai...'
         ):
           bt_df = run_3month_backtest(
               st.session_state['master_market_data'],
-              volume_multiplier=2.2,
-              rsi_filter=58,
+              volume_multiplier=volume_multiplier,
+              rsi_filter=rsi_filter,
               turnover_limit=min_turnover,
           )
           st.session_state['backtest_history'] = bt_df
