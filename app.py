@@ -263,7 +263,6 @@ def analyze_single_ticker(
 
     df['Pct_Change'] = df['Close'].pct_change() * 100
     df['Vol_SMA20'] = df['Volume'].rolling(20).mean()
-    df['Return_20d'] = df['Close'].pct_change(periods=20) * 100
     df['Turnover'] = df['Close'] * df['Volume']
 
     df['Is_Green'] = df['Close'] > df['Open']
@@ -314,7 +313,6 @@ def analyze_single_ticker(
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 2.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
-      cond4 = df['Return_20d'] >= 2.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
       cond9 = (df['Close'] > df['EMA_20']) & (df['EMA_20'] > df['EMA_50'])
@@ -325,7 +323,6 @@ def analyze_single_ticker(
           cond1
           & cond2
           & cond3
-          & cond4
           & cond5
           & cond8
           & cond9
@@ -342,7 +339,6 @@ def analyze_single_ticker(
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
-      cond4 = df['Return_20d'] >= 2.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond7 = df['Close'] >= df['Max_500_High_1d_Ago']
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
@@ -355,7 +351,6 @@ def analyze_single_ticker(
           cond1
           & cond2
           & cond3
-          & cond4
           & cond5
           & cond7
           & cond8
@@ -373,7 +368,6 @@ def analyze_single_ticker(
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
-      cond4 = df['Return_20d'] >= 2.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
       cond9 = df['Close'] > df['EMA_20']
@@ -383,7 +377,6 @@ def analyze_single_ticker(
           cond1
           & cond2
           & cond3
-          & cond4
           & cond5
           & cond8
           & cond9
@@ -492,12 +485,16 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
   if df.empty:
     return pd.DataFrame()
   cond_alert = df['Alert'].str.contains('⭐|Ultimate', na=False, regex=True)
-  
+
   if 'Version 3' in formula_version:
     cond_cont = df['Continuation Score (%)'] > 87
-    cond_surge = (df['Massive Buying Surge (%)'] > 150) & (df['Massive Buying Surge (%)'] < 900)
+    cond_surge = (df['Massive Buying Surge (%)'] > 150) & (
+        df['Massive Buying Surge (%)'] < 900
+    )
     cond_vol = (df['Vol Spike (x)'] >= 3.0) & (df['Vol Spike (x)'] < 9.5)
-    cond_accum = (df['Accum Ratio (10d)'] > 1.8) & (df['Accum Ratio (10d)'] < 15.0)
+    cond_accum = (df['Accum Ratio (10d)'] > 1.8) & (
+        df['Accum Ratio (10d)'] < 15.0
+    )
     cond_rsi = (df['RSI'] > 62) & (df['RSI'] <= 75)
   else:
     cond_cont = df['Continuation Score (%)'] > 80
@@ -546,7 +543,6 @@ def run_3month_backtest(master_data, backtest_days=60):
 
     df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
     df_calc['Vol_SMA20'] = df_calc['Volume'].rolling(20).mean()
-    df_calc['Return_20d'] = df_calc['Close'].pct_change(periods=20) * 100
     df_calc['Turnover'] = df_calc['Close'] * df_calc['Volume']
 
     df_calc['Is_Green'] = df_calc['Close'] > df_calc['Open']
@@ -593,7 +589,6 @@ def run_3month_backtest(master_data, backtest_days=60):
     cond1 = df_calc['Close'] >= 20
     cond2 = (df_calc['Pct_Change'] >= 2.0) & (df_calc['Pct_Change'] <= 12.0)
     cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * 3.0)
-    cond4 = df_calc['Return_20d'] >= 2.0
     cond5 = df_calc['Turnover'] > (3 * 10000000)
     cond8 = (df_calc['RSI'] > 62) & (df_calc['RSI'] <= 75)
     cond9 = (df_calc['Close'] > df_calc['EMA_20']) & (
@@ -606,7 +601,6 @@ def run_3month_backtest(master_data, backtest_days=60):
         cond1
         & cond2
         & cond3
-        & cond4
         & cond5
         & cond8
         & cond9
@@ -1030,7 +1024,7 @@ def run_streamlit_app():
   )
   default_rsi = 62 if 'Version 3' in formula_version else 58
   rsi_filter = st.sidebar.slider('Minimum RSI', 45, 80, default_rsi)
-  
+
   default_vol = 3.0 if 'Version 3' in formula_version else 2.2
   volume_multiplier = st.sidebar.slider(
       'Volume Shock Multiplier', 1.0, 5.0, default_vol, step=0.1
@@ -1289,7 +1283,9 @@ def run_streamlit_app():
       st.info('👈 Sidebar se "Fetch / Refresh Data" par click kijiye pehle.')
     else:
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
-        with st.spinner('Pichle 3 mahine ka Serial #1 history evaluate ho raha hai...'):
+        with st.spinner(
+            'Pichle 3 mahine ka Serial #1 history evaluate ho raha hai...'
+        ):
           bt_df = run_3month_backtest(st.session_state['master_market_data'])
           st.session_state['backtest_history'] = bt_df
 
@@ -1335,9 +1331,7 @@ def run_streamlit_app():
             hide_index=True,
         )
       else:
-        st.caption(
-            'Backtest run karne ke liye upar button par click kijiye.'
-        )
+        st.caption('Backtest run karne ke liye upar button par click kijiye.')
 
 
 if __name__ == '__main__':
