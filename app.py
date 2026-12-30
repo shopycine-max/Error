@@ -40,6 +40,7 @@ DEFAULT_FORMULA_CONFIG = {
     'pct_min': 1.0,
     'pct_max': 11.0,
     'vol_mult': 1.0,
+    'return_period_days': 20,
     'return_20d_min': 3.0,
     'turnover_inr': 500000000,  # 50 Cr (Chartink screenshot value)
     'use_500d_high': True,
@@ -299,7 +300,7 @@ def fetch_mega_nse_universe():
   return fallback
 
 
-def compute_indicator_dataframe(df):
+def compute_indicator_dataframe(df, return_period_days=20):
   df_calc = df.copy().dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume'])
   df_calc = df_calc[df_calc['Volume'] > 0]
   if df_calc.empty:
@@ -307,7 +308,9 @@ def compute_indicator_dataframe(df):
 
   df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
   df_calc['Vol_SMA20'] = df_calc['Volume'].rolling(20).mean()
-  df_calc['Return_20d'] = df_calc['Close'].pct_change(periods=20) * 100
+  df_calc['Return_20d'] = (
+      df_calc['Close'].pct_change(periods=int(max(1, return_period_days))) * 100
+  )
   df_calc['Turnover'] = df_calc['Close'] * df_calc['Volume']
 
   df_calc['Is_Green'] = df_calc['Close'] > df_calc['Open']
@@ -499,7 +502,8 @@ def analyze_single_ticker(
     if len(df) < req_len:
       return None
 
-    df_calc = compute_indicator_dataframe(df)
+    ret_days = (formula_config or {}).get('return_period_days', 20)
+    df_calc = compute_indicator_dataframe(df, return_period_days=ret_days)
     if len(df_calc) < req_len:
       return None
 
@@ -679,12 +683,13 @@ def run_3month_backtest(
     test_dates = sorted_dates[-backtest_days:]
 
   daily_candidates = {d: [] for d in test_dates}
+  ret_days = (formula_config or {}).get('return_period_days', 20)
 
   for ticker, df in master_data.items():
     if len(df) < 200:
       continue
 
-    df_calc = compute_indicator_dataframe(df)
+    df_calc = compute_indicator_dataframe(df, return_period_days=ret_days)
     if len(df_calc) < 200:
       continue
 
@@ -1092,7 +1097,19 @@ def run_streamlit_app():
     min_close = st.number_input('Min Close (₹)', min_value=1.0, value=20.0, step=5.0)
     pct_min = st.number_input('Min Daily % Change', min_value=-20.0, value=1.0, step=0.5)
     pct_max = st.number_input('Max Daily % Change', min_value=1.0, value=11.0, step=0.5)
-    return_20d_min = st.number_input('Min 20-Day Return (%)', min_value=-50.0, value=3.0, step=0.5)
+    return_period_days = st.number_input(
+        'Return Period (Days)',
+        min_value=1,
+        max_value=250,
+        value=20,
+        step=1,
+    )
+    return_20d_min = st.number_input(
+        f'Min {int(return_period_days)}-Day Return (%)',
+        min_value=-50.0,
+        value=3.0,
+        step=0.5,
+    )
     turnover_inr = st.number_input(
         'Min Turnover (₹ exact, e.g. 50Cr)',
         min_value=1000000,
@@ -1110,6 +1127,7 @@ def run_streamlit_app():
       'pct_min': pct_min,
       'pct_max': pct_max,
       'vol_mult': volume_multiplier,
+      'return_period_days': int(return_period_days),
       'return_20d_min': return_20d_min,
       'turnover_inr': turnover_inr,
       'use_500d_high': use_500d_high,
@@ -1274,7 +1292,12 @@ def run_streamlit_app():
         )
       with c2:
         bt_days = st.number_input(
-            'Lookback Days', min_value=20, max_value=180, value=60, step=10
+            'Lookback Days',
+            min_value=1,
+            max_value=365,
+            value=60,
+            step=1,
+            help='Kitne pichle trading days ka backtest run karna hai (1 se 365 tak)',
         )
       with c3:
         strict_ideal = st.checkbox('Strict Ideal Filter', value=True)
