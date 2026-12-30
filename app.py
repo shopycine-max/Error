@@ -1,13 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 import json
 import os
 import smtplib
 import sys
-import time
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 import textwrap
+import time
 
 import pandas as pd
 import requests
@@ -215,16 +215,56 @@ def fetch_nifty_market_status():
 
 def fetch_mega_nse_universe():
   fallback = [
-      'ADANIENT.NS', 'ADANIPORTS.NS', 'APOLLOHOSP.NS', 'ASIANPAINT.NS', 'AXISBANK.NS',
-      'BAJAJ-AUTO.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'BPCL.NS', 'BHARTIARTL.NS',
-      'BRITANNIA.NS', 'CIPLA.NS', 'COALINDIA.NS', 'DIVISLAB.NS', 'DRREDDY.NS',
-      'EICHERMOT.NS', 'GRASIM.NS', 'HCLTECH.NS', 'HDFCBANK.NS', 'HDFCLIFE.NS',
-      'HEROMOTOCO.NS', 'HINDALCO.NS', 'HINDUNILVR.NS', 'ICICIBANK.NS', 'ITC.NS',
-      'INDUSINDBK.NS', 'INFY.NS', 'JSWSTEEL.NS', 'KOTAKBANK.NS', 'LTIM.NS', 'LT.NS',
-      'M&M.NS', 'MARUTI.NS', 'NTPC.NS', 'NESTLEIND.NS', 'ONGC.NS', 'POWERGRID.NS',
-      'RELIANCE.NS', 'SBILIFE.NS', 'SBIN.NS', 'SUNPHARMA.NS', 'TATACONSUM.NS',
-      'TCS.NS', 'TATAMOTORS.NS', 'TATASTEEL.NS', 'TECHM.NS', 'TITAN.NS',
-      'UPL.NS', 'ULTRACEMCO.NS', 'WIPRO.NS',
+      'ADANIENT.NS',
+      'ADANIPORTS.NS',
+      'APOLLOHOSP.NS',
+      'ASIANPAINT.NS',
+      'AXISBANK.NS',
+      'BAJAJ-AUTO.NS',
+      'BAJFINANCE.NS',
+      'BAJAJFINSV.NS',
+      'BPCL.NS',
+      'BHARTIARTL.NS',
+      'BRITANNIA.NS',
+      'CIPLA.NS',
+      'COALINDIA.NS',
+      'DIVISLAB.NS',
+      'DRREDDY.NS',
+      'EICHERMOT.NS',
+      'GRASIM.NS',
+      'HCLTECH.NS',
+      'HDFCBANK.NS',
+      'HDFCLIFE.NS',
+      'HEROMOTOCO.NS',
+      'HINDALCO.NS',
+      'HINDUNILVR.NS',
+      'ICICIBANK.NS',
+      'ITC.NS',
+      'INDUSINDBK.NS',
+      'INFY.NS',
+      'JSWSTEEL.NS',
+      'KOTAKBANK.NS',
+      'LTIM.NS',
+      'LT.NS',
+      'M&M.NS',
+      'MARUTI.NS',
+      'NTPC.NS',
+      'NESTLEIND.NS',
+      'ONGC.NS',
+      'POWERGRID.NS',
+      'RELIANCE.NS',
+      'SBILIFE.NS',
+      'SBIN.NS',
+      'SUNPHARMA.NS',
+      'TATACONSUM.NS',
+      'TCS.NS',
+      'TATAMOTORS.NS',
+      'TATASTEEL.NS',
+      'TECHM.NS',
+      'TITAN.NS',
+      'UPL.NS',
+      'ULTRACEMCO.NS',
+      'WIPRO.NS',
   ]
   try:
     if os.path.exists('EQUITY_L.csv'):
@@ -263,6 +303,7 @@ def analyze_single_ticker(
 
     df['Pct_Change'] = df['Close'].pct_change() * 100
     df['Vol_SMA20'] = df['Volume'].rolling(20).mean()
+    df['Return_20d'] = df['Close'].pct_change(periods=20) * 100
     df['Turnover'] = df['Close'] * df['Volume']
 
     df['Is_Green'] = df['Close'] > df['Open']
@@ -273,7 +314,6 @@ def analyze_single_ticker(
     down_vol_10 = df['Red_Vol'].rolling(10).sum()
     df['Accum_Ratio_10d'] = up_vol_10 / (down_vol_10 + 1e-10)
 
-    df['High_20_Prev'] = df['High'].shift(1).rolling(20).max()
     df['EMA_20'] = df['Close'].ewm(span=20, adjust=False).mean()
     df['EMA_50'] = df['Close'].ewm(span=50, adjust=False).mean()
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
@@ -299,20 +339,11 @@ def analyze_single_ticker(
 
     # --- VERSION 3 SPECIFIC LOGIC ---
     if 'Version 3' in formula_version:
-      df_w = df[['High']].resample('W-FRI').max()
-      w_max_8 = df_w['High'].rolling(8, min_periods=1).max()
-      w_max_52 = df_w['High'].rolling(52, min_periods=1).max()
-      cond_weekly = (
-          (w_max_8 >= w_max_52)
-          .shift(1)
-          .reindex(df.index, method='ffill')
-          .fillna(False)
-      )
       cond_no_wick = df['Wick_Ratio'] <= 0.20
-      cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 2.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
+      cond4 = df['Return_20d'] >= 2.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
       cond9 = (df['Close'] > df['EMA_20']) & (df['EMA_20'] > df['EMA_50'])
@@ -323,22 +354,21 @@ def analyze_single_ticker(
           cond1
           & cond2
           & cond3
+          & cond4
           & cond5
           & cond8
           & cond9
           & cond_accum
           & cond_no_wick
-          & cond_breakout
-          & cond_weekly
           & cond_ema200
       )
     # --- VERSION 1 LOGIC ---
     elif 'Version 1' in formula_version or formula_version == 'v1':
       cond_no_wick = df['Wick_Ratio'] <= 0.25
-      cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
+      cond4 = df['Return_20d'] >= 2.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond7 = df['Close'] >= df['Max_500_High_1d_Ago']
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
@@ -351,6 +381,7 @@ def analyze_single_ticker(
           cond1
           & cond2
           & cond3
+          & cond4
           & cond5
           & cond7
           & cond8
@@ -359,15 +390,14 @@ def analyze_single_ticker(
           & cond12
           & cond_accum
           & cond_no_wick
-          & cond_breakout
       )
     # --- VERSION 2 LOGIC ---
     else:
       cond_no_wick = df['Wick_Ratio'] <= 0.25
-      cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
+      cond4 = df['Return_20d'] >= 2.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
       cond9 = df['Close'] > df['EMA_20']
@@ -377,12 +407,12 @@ def analyze_single_ticker(
           cond1
           & cond2
           & cond3
+          & cond4
           & cond5
           & cond8
           & cond9
           & cond_accum
           & cond_no_wick
-          & cond_breakout
       )
 
     is_signal = (
@@ -543,6 +573,7 @@ def run_3month_backtest(master_data, backtest_days=60):
 
     df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
     df_calc['Vol_SMA20'] = df_calc['Volume'].rolling(20).mean()
+    df_calc['Return_20d'] = df_calc['Close'].pct_change(periods=20) * 100
     df_calc['Turnover'] = df_calc['Close'] * df_calc['Volume']
 
     df_calc['Is_Green'] = df_calc['Close'] > df_calc['Open']
@@ -553,7 +584,6 @@ def run_3month_backtest(master_data, backtest_days=60):
     down_vol_10 = df_calc['Red_Vol'].rolling(10).sum()
     df_calc['Accum_Ratio_10d'] = up_vol_10 / (down_vol_10 + 1e-10)
 
-    df_calc['High_20_Prev'] = df_calc['High'].shift(1).rolling(20).max()
     df_calc['EMA_20'] = df_calc['Close'].ewm(span=20, adjust=False).mean()
     df_calc['EMA_50'] = df_calc['Close'].ewm(span=50, adjust=False).mean()
     df_calc['EMA_200'] = df_calc['Close'].ewm(span=200, adjust=False).mean()
@@ -574,21 +604,11 @@ def run_3month_backtest(master_data, backtest_days=60):
 
     df_calc['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
 
-    df_w = df_calc[['High']].resample('W-FRI').max()
-    w_max_8 = df_w['High'].rolling(8, min_periods=1).max()
-    w_max_52 = df_w['High'].rolling(52, min_periods=1).max()
-    cond_weekly = (
-        (w_max_8 >= w_max_52)
-        .shift(1)
-        .reindex(df_calc.index, method='ffill')
-        .fillna(False)
-    )
-
     cond_no_wick = df_calc['Wick_Ratio'] <= 0.20
-    cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
     cond1 = df_calc['Close'] >= 20
     cond2 = (df_calc['Pct_Change'] >= 2.0) & (df_calc['Pct_Change'] <= 12.0)
     cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * 3.0)
+    cond4 = df_calc['Return_20d'] >= 2.0
     cond5 = df_calc['Turnover'] > (3 * 10000000)
     cond8 = (df_calc['RSI'] > 62) & (df_calc['RSI'] <= 75)
     cond9 = (df_calc['Close'] > df_calc['EMA_20']) & (
@@ -601,13 +621,12 @@ def run_3month_backtest(master_data, backtest_days=60):
         cond1
         & cond2
         & cond3
+        & cond4
         & cond5
         & cond8
         & cond9
         & cond_accum
         & cond_no_wick
-        & cond_breakout
-        & cond_weekly
         & cond_ema200
     )
 
