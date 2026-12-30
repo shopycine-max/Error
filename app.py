@@ -341,7 +341,6 @@ def compute_indicator_dataframe(df, return_period_days=20):
   df_calc['Low_5d'] = df_calc['Low'].rolling(window=5).min()
 
   # Chartink EXTRADAY helpers:
-  # Max(2, 20 days ago High) >= Max(200, 31 days ago High)
   max_2_20d_ago = df_calc['High'].shift(20).rolling(2, min_periods=1).max()
   max_200_31d_ago = df_calc['High'].shift(31).rolling(200, min_periods=1).max()
   df_calc['Chartink_Max_Rule'] = max_2_20d_ago >= max_200_31d_ago
@@ -371,24 +370,59 @@ def build_signal_series(
     turnover_limit=3,
     formula_version='Version 2',
     formula_config=None,
+    apply_config_to_all_versions=True,
 ):
   cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+  turnover_floor = (
+      float(cfg['turnover_inr'])
+      if apply_config_to_all_versions
+      else float(turnover_limit) * 10000000.0
+  )
+  min_close_val = (
+      float(cfg['min_close']) if apply_config_to_all_versions else 20.0
+  )
+  pct_min_val = (
+      float(cfg['pct_min'])
+      if apply_config_to_all_versions
+      else (2.0 if 'Version 3' in formula_version else 1.0)
+  )
+  pct_max_val = (
+      float(cfg['pct_max']) if apply_config_to_all_versions else 12.0
+  )
+  ret_min_val = (
+      float(cfg['return_20d_min']) if apply_config_to_all_versions else 2.0
+  )
+  wick_max_val = (
+      float(cfg['wick_ratio_max'])
+      if apply_config_to_all_versions
+      else (0.20 if 'Version 3' in formula_version else 0.25)
+  )
+  rsi_max_val = float(cfg['rsi_max']) if apply_config_to_all_versions else 75.0
+  accum_min_val = (
+      float(cfg['accum_min'])
+      if apply_config_to_all_versions
+      else (1.8 if 'Version 3' in formula_version else 1.5)
+  )
 
   if 'Version 3' in formula_version:
-    cond_no_wick = df_calc['Wick_Ratio'] <= 0.20
+    cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
     cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
-    cond1 = df_calc['Close'] >= 20
-    cond2 = (df_calc['Pct_Change'] >= 2.0) & (df_calc['Pct_Change'] <= 12.0)
-    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * volume_multiplier)
-    cond4 = df_calc['Return_20d'] >= 2.0
-    cond5 = df_calc['Turnover'] > (turnover_limit * 10000000)
-    cond8 = (df_calc['RSI'] >= rsi_filter) & (df_calc['RSI'] <= 75)
+    cond1 = df_calc['Close'] >= min_close_val
+    cond2 = (df_calc['Pct_Change'] >= pct_min_val) & (
+        df_calc['Pct_Change'] <= pct_max_val
+    )
+    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * float(volume_multiplier))
+    cond4 = df_calc['Return_20d'] >= ret_min_val
+    cond5 = df_calc['Turnover'] > turnover_floor
+    cond8 = (df_calc['RSI'] >= float(rsi_filter)) & (
+        df_calc['RSI'] <= rsi_max_val
+    )
     cond9 = (df_calc['Close'] > df_calc['EMA_20']) & (
         df_calc['EMA_20'] > df_calc['EMA_50']
     )
-    cond_accum = df_calc['Accum_Ratio_10d'] >= 1.8
+    cond_accum = df_calc['Accum_Ratio_10d'] >= accum_min_val
     cond_ema200 = df_calc['Close'] >= (df_calc['EMA_200'] * 1.10)
-    return (
+    signal = (
         cond1
         & cond2
         & cond3
@@ -402,22 +436,35 @@ def build_signal_series(
         & df_calc['Weekly_Breakout']
         & cond_ema200
     )
+    if apply_config_to_all_versions and cfg.get('use_500d_high', False):
+      signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
+    if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
+      signal = signal & df_calc['Chartink_Max_Rule']
+    return signal
 
   if 'Version 1' in formula_version or formula_version == 'v1':
-    cond_no_wick = df_calc['Wick_Ratio'] <= 0.25
+    cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
     cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
-    cond1 = df_calc['Close'] >= 20
-    cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
-    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * volume_multiplier)
-    cond4 = df_calc['Return_20d'] >= 2.0
-    cond5 = df_calc['Turnover'] > (turnover_limit * 10000000)
-    cond7 = df_calc['Close'] >= df_calc['Max_500_High_1d_Ago']
-    cond8 = (df_calc['RSI'] >= rsi_filter) & (df_calc['RSI'] <= 75)
+    cond1 = df_calc['Close'] >= min_close_val
+    cond2 = (df_calc['Pct_Change'] >= pct_min_val) & (
+        df_calc['Pct_Change'] <= pct_max_val
+    )
+    cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * float(volume_multiplier))
+    cond4 = df_calc['Return_20d'] >= ret_min_val
+    cond5 = df_calc['Turnover'] > turnover_floor
+    cond7 = (
+        (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
+        if cfg.get('use_500d_high', True)
+        else True
+    )
+    cond8 = (df_calc['RSI'] >= float(rsi_filter)) & (
+        df_calc['RSI'] <= rsi_max_val
+    )
     cond9 = df_calc['Close'] > df_calc['EMA_20']
     cond10 = df_calc['EMA_50'] > df_calc['EMA_200']
     cond12 = df_calc['Close'] <= (df_calc['EMA_20'] * 1.15)
-    cond_accum = df_calc['Accum_Ratio_10d'] >= 1.5
-    return (
+    cond_accum = df_calc['Accum_Ratio_10d'] >= accum_min_val
+    signal = (
         cond1
         & cond2
         & cond3
@@ -432,6 +479,9 @@ def build_signal_series(
         & cond_no_wick
         & cond_breakout
     )
+    if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
+      signal = signal & df_calc['Chartink_Max_Rule']
+    return signal
 
   if 'Version 4' in formula_version or 'Chartink' in formula_version:
     cond_close = df_calc['Close'] >= float(cfg['min_close'])
@@ -464,17 +514,19 @@ def build_signal_series(
     return signal
 
   # Default: Version 2
-  cond_no_wick = df_calc['Wick_Ratio'] <= 0.25
+  cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
   cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
-  cond1 = df_calc['Close'] >= 20
-  cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
-  cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * volume_multiplier)
-  cond4 = df_calc['Return_20d'] >= 2.0
-  cond5 = df_calc['Turnover'] > (turnover_limit * 10000000)
-  cond8 = (df_calc['RSI'] >= rsi_filter) & (df_calc['RSI'] <= 75)
+  cond1 = df_calc['Close'] >= min_close_val
+  cond2 = (df_calc['Pct_Change'] >= pct_min_val) & (
+      df_calc['Pct_Change'] <= pct_max_val
+  )
+  cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * float(volume_multiplier))
+  cond4 = df_calc['Return_20d'] >= ret_min_val
+  cond5 = df_calc['Turnover'] > turnover_floor
+  cond8 = (df_calc['RSI'] >= float(rsi_filter)) & (df_calc['RSI'] <= rsi_max_val)
   cond9 = df_calc['Close'] > df_calc['EMA_20']
-  cond_accum = df_calc['Accum_Ratio_10d'] >= 1.5
-  return (
+  cond_accum = df_calc['Accum_Ratio_10d'] >= accum_min_val
+  signal = (
       cond1
       & cond2
       & cond3
@@ -486,6 +538,11 @@ def build_signal_series(
       & cond_no_wick
       & cond_breakout
   )
+  if apply_config_to_all_versions and cfg.get('use_500d_high', False):
+    signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
+  if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
+    signal = signal & df_calc['Chartink_Max_Rule']
+  return signal
 
 
 def analyze_single_ticker(
@@ -496,6 +553,7 @@ def analyze_single_ticker(
     turnover_limit=3,
     formula_version='Version 2',
     formula_config=None,
+    apply_config_to_all_versions=True,
 ):
   try:
     req_len = 200 if 'Version 3' in formula_version else 50
@@ -514,6 +572,7 @@ def analyze_single_ticker(
         turnover_limit=turnover_limit,
         formula_version=formula_version,
         formula_config=formula_config,
+        apply_config_to_all_versions=apply_config_to_all_versions,
     )
 
     is_signal = (
@@ -617,9 +676,12 @@ def analyze_single_ticker(
   return None
 
 
-def filter_ideal_breakout_stock(df, formula_version='Version 2'):
+def filter_ideal_breakout_stock(
+    df, formula_version='Version 2', formula_config=None
+):
   if df.empty:
     return pd.DataFrame()
+  cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
   cond_alert = df['Alert'].str.contains('⭐|Ultimate', na=False, regex=True)
 
   if 'Version 3' in formula_version:
@@ -631,19 +693,21 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
     cond_accum = (df['Accum Ratio (10d)'] > 1.8) & (
         df['Accum Ratio (10d)'] < 15.0
     )
-    cond_rsi = (df['RSI'] > 62) & (df['RSI'] <= 75)
+    cond_rsi = (df['RSI'] > 62) & (df['RSI'] <= float(cfg['rsi_max']))
   elif 'Version 4' in formula_version or 'Chartink' in formula_version:
     cond_cont = df['Continuation Score (%)'] >= 75
     cond_surge = df['Massive Buying Surge (%)'] >= 0
-    cond_vol = df['Vol Spike (x)'] >= 1.0
-    cond_accum = df['Accum Ratio (10d)'] >= 1.4
-    cond_rsi = (df['RSI'] >= 55) & (df['RSI'] <= 80)
+    cond_vol = df['Vol Spike (x)'] >= float(cfg['vol_mult'])
+    cond_accum = df['Accum Ratio (10d)'] >= max(1.4, float(cfg['accum_min']))
+    cond_rsi = (df['RSI'] >= float(cfg['rsi_min'])) & (
+        df['RSI'] <= float(cfg['rsi_max'])
+    )
   else:
     cond_cont = df['Continuation Score (%)'] > 80
     cond_surge = df['Massive Buying Surge (%)'] > 120
     cond_vol = df['Vol Spike (x)'] > 2.2
     cond_accum = df['Accum Ratio (10d)'] > 1.6
-    cond_rsi = (df['RSI'] >= 58) & (df['RSI'] <= 72)
+    cond_rsi = (df['RSI'] >= 58) & (df['RSI'] <= min(72.0, float(cfg['rsi_max'])))
 
   ideal_df = df[
       cond_alert & cond_cont & cond_surge & cond_vol & cond_accum & cond_rsi
@@ -653,6 +717,41 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
         drop=True
     )
   return pd.DataFrame()
+
+
+def _passes_ideal_backtest(
+    close_pos,
+    buying_surge_pct,
+    vol_spike,
+    accum_ratio,
+    rsi_val,
+    formula_version,
+    formula_config=None,
+):
+  cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+  if 'Version 3' in formula_version:
+    return (
+        close_pos > 87
+        and (150 < buying_surge_pct < 900)
+        and (3.0 <= vol_spike < 9.5)
+        and (1.8 < accum_ratio < 15.0)
+        and (62 < rsi_val <= float(cfg['rsi_max']))
+    )
+  if 'Version 4' in formula_version or 'Chartink' in formula_version:
+    return (
+        close_pos >= 75
+        and buying_surge_pct >= 0
+        and vol_spike >= float(cfg['vol_mult'])
+        and accum_ratio >= max(1.4, float(cfg['accum_min']))
+        and (float(cfg['rsi_min']) <= rsi_val <= float(cfg['rsi_max']))
+    )
+  return (
+      close_pos > 80
+      and buying_surge_pct > 120
+      and vol_spike > 2.2
+      and accum_ratio > 1.6
+      and (58 <= rsi_val <= min(72.0, float(cfg['rsi_max'])))
+  )
 
 
 # ==============================================================================
@@ -667,6 +766,7 @@ def run_3month_backtest(
     rsi_filter=62,
     turnover_limit=3,
     strict_ideal_only=True,
+    apply_config_to_all_versions=True,
 ):
   if not master_data:
     return pd.DataFrame()
@@ -700,6 +800,7 @@ def run_3month_backtest(
         turnover_limit=turnover_limit,
         formula_version=formula_version,
         formula_config=formula_config,
+        apply_config_to_all_versions=apply_config_to_all_versions,
     )
 
     signal_indices = df_calc[df_calc['Signal']].index
@@ -738,33 +839,21 @@ def run_3month_backtest(
       )
       rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
 
-      passes_ideal = True
-      if strict_ideal_only:
-        if 'Version 3' in formula_version:
-          passes_ideal = (
-              close_pos > 87
-              and (150 < buying_surge_pct < 900)
-              and (3.0 <= vol_spike < 9.5)
-              and (1.8 < accum_ratio < 15.0)
-              and (rsi_val > 62)
-          )
-        elif 'Version 4' in formula_version or 'Chartink' in formula_version:
-          passes_ideal = (
-              close_pos >= 70 and accum_ratio >= 1.4 and (55 <= rsi_val <= 80)
-          )
-        else:
-          passes_ideal = (
-              close_pos > 80
-              and buying_surge_pct > 120
-              and vol_spike > 2.2
-              and accum_ratio > 1.6
-              and (58 <= rsi_val <= 72)
-          )
-
-      if not passes_ideal:
+      if strict_ideal_only and not _passes_ideal_backtest(
+          close_pos=close_pos,
+          buying_surge_pct=buying_surge_pct,
+          vol_spike=vol_spike,
+          accum_ratio=accum_ratio,
+          rsi_val=rsi_val,
+          formula_version=formula_version,
+          formula_config=formula_config,
+      ):
         continue
 
-      bonus_score = 30 if (close_pos >= 87.0 and vol_spike >= 2.5) else 0
+      threshold_pos = 87.0 if 'Version 3' in formula_version else 90.0
+      bonus_score = (
+          30 if (close_pos >= threshold_pos and vol_spike >= 2.5) else 0
+      )
       total_score = round(
           rsi_val
           + (vol_spike * 5)
@@ -1117,6 +1206,10 @@ def run_streamlit_app():
         step=10000000,
     )
     wick_ratio_max = st.slider('Max Upper Wick Ratio', 0.05, 0.80, 0.25, step=0.05)
+    rsi_max = st.slider('Maximum RSI', 65, 95, 75, step=1)
+    accum_min = st.number_input(
+        'Min 10d Accum Ratio', min_value=0.5, max_value=5.0, value=1.5, step=0.1
+    )
     use_500d_high = st.checkbox('Close >= 1d ago Max(500, High)', value=True)
     use_chartink_max_rule = st.checkbox(
         'Max(2, 20d ago High) >= Max(200, 31d ago High)', value=True
@@ -1134,8 +1227,8 @@ def run_streamlit_app():
       'use_chartink_max_rule': use_chartink_max_rule,
       'wick_ratio_max': wick_ratio_max,
       'rsi_min': float(rsi_filter),
-      'rsi_max': 80.0,
-      'accum_min': 1.5,
+      'rsi_max': float(rsi_max),
+      'accum_min': float(accum_min),
   }
 
   st.sidebar.markdown('---')
@@ -1188,6 +1281,7 @@ def run_streamlit_app():
               min_turnover,
               formula_version,
               formula_config,
+              True,
           ): ticker
           for ticker, df in pool.items()
       }
@@ -1209,7 +1303,9 @@ def run_streamlit_app():
       res_df = st.session_state.get('live_results', pd.DataFrame())
       if not res_df.empty:
         res_df = res_df.sort_values(by='Score', ascending=False)
-        ideal_matches_df = filter_ideal_breakout_stock(res_df, formula_version)
+        ideal_matches_df = filter_ideal_breakout_stock(
+            res_df, formula_version, formula_config=formula_config
+        )
 
         if not ideal_matches_df.empty:
           for _, row in ideal_matches_df.iterrows():
@@ -1282,7 +1378,7 @@ def run_streamlit_app():
     if 'master_market_data' not in st.session_state:
       st.info('👈 Sidebar se "Fetch / Refresh Data" par click kijiye pehle.')
     else:
-      c1, c2, c3 = st.columns([2, 1, 1])
+      c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
       with c1:
         bt_version = st.selectbox(
             '📌 Backtest Strategy Version',
@@ -1301,6 +1397,19 @@ def run_streamlit_app():
         )
       with c3:
         strict_ideal = st.checkbox('Strict Ideal Filter', value=True)
+      with c4:
+        apply_sidebar_cfg = st.checkbox(
+            'Apply Sidebar Filters',
+            value=True,
+            help='Sidebar formula modifier options ko backtest mein bhi apply karega',
+        )
+
+      st.caption(
+          f'Active Filters → Version: **{bt_version}** | RSI:'
+          f' **{rsi_filter}–{int(rsi_max)}** | Vol Mult: **{volume_multiplier}x**'
+          f' | Turnover: **₹{int(turnover_inr):,}** | 500d High:'
+          f' **{use_500d_high}** | Chartink Max: **{use_chartink_max_rule}**'
+      )
 
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
         with st.spinner(
@@ -1315,6 +1424,7 @@ def run_streamlit_app():
               rsi_filter=rsi_filter,
               turnover_limit=min_turnover,
               strict_ideal_only=strict_ideal,
+              apply_config_to_all_versions=apply_sidebar_cfg,
           )
           st.session_state['backtest_history'] = bt_df
 
