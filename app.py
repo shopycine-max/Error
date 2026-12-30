@@ -6,7 +6,6 @@ import json
 import os
 import smtplib
 import sys
-import textwrap
 import time
 
 import pandas as pd
@@ -304,6 +303,7 @@ def analyze_single_ticker(
     df['Pct_Change'] = df['Close'].pct_change() * 100
     df['Vol_SMA20'] = df['Volume'].rolling(20).mean()
     df['Return_20d'] = df['Close'].pct_change(periods=20) * 100
+    df['Return_6d'] = df['Close'].pct_change(periods=6) * 100
     df['Turnover'] = df['Close'] * df['Volume']
 
     df['Is_Green'] = df['Close'] > df['Open']
@@ -406,19 +406,18 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 LOGIC ---
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
     else:
       cond_no_wick = df['Wick_Ratio'] <= 0.15
       cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
       cond3 = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
-      cond4 = df['Return_20d'] >= 2.0
+      cond4 = df['Return_6d'] >= 10.0
       cond5 = df['Turnover'] > (turnover_limit * 10000000)
       cond8 = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 75)
       cond9 = df['Close'] > df['EMA_20']
       cond_accum = df['Accum_Ratio_10d'] >= 1.5
-      cond_gt10_days = (df['Pct_Change'] > 10.0).cumsum() >= 6
 
       df['Signal'] = (
           cond1
@@ -431,7 +430,6 @@ def analyze_single_ticker(
           & cond_accum
           & cond_no_wick
           & cond_breakout
-          & cond_gt10_days
       )
 
     is_signal = (
@@ -596,6 +594,7 @@ def run_3month_backtest(
     df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
     df_calc['Vol_SMA20'] = df_calc['Volume'].rolling(20).mean()
     df_calc['Return_20d'] = df_calc['Close'].pct_change(periods=20) * 100
+    df_calc['Return_6d'] = df_calc['Close'].pct_change(periods=6) * 100
     df_calc['Turnover'] = df_calc['Close'] * df_calc['Volume']
 
     df_calc['Is_Green'] = df_calc['Close'] > df_calc['Open']
@@ -701,17 +700,17 @@ def run_3month_backtest(
           & cond_breakout
       )
     else:
+      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
       cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
       cond1 = df_calc['Close'] >= 20
       cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
       cond3 = df_calc['Volume'] > (df_calc['Vol_SMA20'] * 2.2)
-      cond4 = df_calc['Return_20d'] >= 2.0
+      cond4 = df_calc['Return_6d'] >= 10.0
       cond5 = df_calc['Turnover'] > (3 * 10000000)
       cond8 = (df_calc['RSI'] >= 58) & (df_calc['RSI'] <= 75)
       cond9 = df_calc['Close'] > df_calc['EMA_20']
       cond_accum = df_calc['Accum_Ratio_10d'] >= 1.5
-      cond_gt10_days = (df_calc['Pct_Change'] > 10.0).cumsum() >= 6
 
       df_calc['Signal'] = (
           cond1
@@ -724,7 +723,6 @@ def run_3month_backtest(
           & cond_accum
           & cond_no_wick
           & cond_breakout
-          & cond_gt10_days
       )
 
     signal_indices = df_calc[df_calc['Signal']].index
