@@ -1401,7 +1401,7 @@ def run_streamlit_app():
   with tab2:
     st.subheader('📜 Backtested History (Rank #1 Roadmap Stocks)')
     st.caption(
-        'High Win-Rate Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
+        'Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
         '(Based on Next Day PnL%).'
     )
 
