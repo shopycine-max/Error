@@ -1401,8 +1401,8 @@ def run_streamlit_app():
   with tab2:
     st.subheader('📜 Backtested History (Rank #1 Roadmap Stocks)')
     st.caption(
-        'Har trading day market close par Roadmap me Serial No. 1 par rehne'
-        ' wale stock ka High Win-Rate Backtest Report (Based on Next Day PnL%).'
+        'High Win-Rate Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
+        '(Based on Next Day PnL%).'
     )
 
     bt_col1, bt_col2 = st.columns(2)
@@ -1431,8 +1431,8 @@ def run_streamlit_app():
     else:
       if st.button('🔄 Run Backtest Analysis', key='backtest_btn'):
         with st.spinner(
-            f'Pichle {bt_days} trading days ka Serial #1 history evaluate ho'
-            ' raha hai...'
+            f'Pichle {bt_days} Evaluating Serial #1 trading day '
+            ' history..."'
         ):
           bt_df = run_3month_backtest(
               st.session_state['master_market_data'],
@@ -1483,7 +1483,7 @@ def run_streamlit_app():
             hide_index=True,
         )
       else:
-        st.caption('Backtest run karne ke liye upar button par click kijiye.')
+        st.caption(Click the button above to run the backtest.')
 
 
 if __name__ == '__main__':
