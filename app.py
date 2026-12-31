@@ -1377,7 +1377,14 @@ def run_streamlit_app():
         value=500000000,
         step=10000000,
     )
-    wick_ratio_max = st.slider('Max Upper Wick Ratio', 0.05, 0.80, 0.25, step=0.05)
+    wick_ratio_max = st.number_input(
+        'Max Upper Wick Ratio',
+        min_value=0.00,
+        max_value=1.00,
+        value=0.25,
+        step=0.01,
+        format='%.2f',
+    )
     rsi_max = st.slider('Maximum RSI', 65, 95, 75, step=1)
     accum_min = st.number_input(
         'Min 10d Accum Ratio', min_value=0.5, max_value=5.0, value=1.5, step=0.1
@@ -1419,7 +1426,7 @@ def run_streamlit_app():
       'turnover_inr': turnover_inr,
       'use_500d_high': use_500d_high,
       'use_chartink_max_rule': use_chartink_max_rule,
-      'wick_ratio_max': wick_ratio_max,
+      'wick_ratio_max': float(wick_ratio_max),
       'rsi_min': float(rsi_filter),
       'rsi_max': float(rsi_max),
       'accum_min': float(accum_min),
