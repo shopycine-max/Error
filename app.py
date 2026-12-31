@@ -16,8 +16,8 @@ import yfinance as yf
 session = requests.Session()
 session.headers.update({
     'User-Agent': (
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like'
-        ' Gecko) Chrome/122.0.0.0 Safari/537.36'
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,'
+        ' like Gecko) Chrome/122.0.0.0 Safari/537.36'
     )
 })
 
@@ -42,13 +42,20 @@ DEFAULT_FORMULA_CONFIG = {
     'vol_mult': 1.0,
     'return_period_days': 20,
     'return_20d_min': 3.0,
-    'turnover_inr': 500000000,  # 50 Cr (Chartink screenshot value)
+    'turnover_inr': 500000000,  # 50 Cr
     'use_500d_high': True,
     'use_chartink_max_rule': True,
     'wick_ratio_max': 0.25,
     'rsi_min': 58.0,
     'rsi_max': 75.0,
     'accum_min': 1.5,
+    # --- NEW QUALITY & RISK FILTERS ---
+    'use_trend_filter': True,  # Close > EMA20 & EMA50 > EMA200
+    'use_ema20_ext_cap': True,  # Avoid overextended breakouts
+    'max_ema20_ext_pct': 15.0,
+    'use_atr_cap': True,  # Volatility control
+    'max_atr_pct': 8.0,
+    'min_close_pos': 70.0,  # Close in top 30% of day's range
 }
 
 
@@ -326,6 +333,21 @@ def compute_indicator_dataframe(df, return_period_days=20):
   df_calc['EMA_50'] = df_calc['Close'].ewm(span=50, adjust=False).mean()
   df_calc['EMA_200'] = df_calc['Close'].ewm(span=200, adjust=False).mean()
 
+  # --- NEW: ATR(14) % ---
+  prev_close = df_calc['Close'].shift(1)
+  tr1 = df_calc['High'] - df_calc['Low']
+  tr2 = (df_calc['High'] - prev_close).abs()
+  tr3 = (df_calc['Low'] - prev_close).abs()
+  tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+  df_calc['ATR_14'] = tr.ewm(com=13, adjust=False).mean()
+  df_calc['ATR_Pct'] = (df_calc['ATR_14'] / (df_calc['Close'] + 1e-10)) * 100
+
+  # --- NEW: Close Position in Day Range (%) ---
+  candle_range = df_calc['High'] - df_calc['Low']
+  df_calc['Close_Pos_Pct'] = (
+      (df_calc['Close'] - df_calc['Low']) / (candle_range + 1e-10)
+  ) * 100
+
   delta = df_calc['Close'].diff()
   gain = delta.clip(lower=0)
   loss = -delta.clip(upper=0)
@@ -345,7 +367,6 @@ def compute_indicator_dataframe(df, return_period_days=20):
   max_200_31d_ago = df_calc['High'].shift(31).rolling(200, min_periods=1).max()
   df_calc['Chartink_Max_Rule'] = max_2_20d_ago >= max_200_31d_ago
 
-  candle_range = df_calc['High'] - df_calc['Low']
   real_body_top = df_calc[['Open', 'Close']].max(axis=1)
   upper_wick = df_calc['High'] - real_body_top
   df_calc['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
@@ -361,6 +382,24 @@ def compute_indicator_dataframe(df, return_period_days=20):
   )
 
   return df_calc
+
+
+def _apply_extra_quality_filters(signal, df_calc, cfg):
+  if cfg.get('use_trend_filter', False):
+    signal = (
+        signal
+        & (df_calc['Close'] > df_calc['EMA_20'])
+        & (df_calc['EMA_50'] > df_calc['EMA_200'])
+    )
+  if cfg.get('use_ema20_ext_cap', False):
+    max_ext = 1.0 + (float(cfg.get('max_ema20_ext_pct', 15.0)) / 100.0)
+    signal = signal & (df_calc['Close'] <= (df_calc['EMA_20'] * max_ext))
+  if cfg.get('use_atr_cap', False):
+    signal = signal & (df_calc['ATR_Pct'] <= float(cfg.get('max_atr_pct', 8.0)))
+  min_cp = float(cfg.get('min_close_pos', 0.0))
+  if min_cp > 0:
+    signal = signal & (df_calc['Close_Pos_Pct'] >= min_cp)
+  return signal
 
 
 def build_signal_series(
@@ -440,6 +479,8 @@ def build_signal_series(
       signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
     if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
       signal = signal & df_calc['Chartink_Max_Rule']
+    if apply_config_to_all_versions:
+      signal = _apply_extra_quality_filters(signal, df_calc, cfg)
     return signal
 
   if 'Version 1' in formula_version or formula_version == 'v1':
@@ -481,6 +522,8 @@ def build_signal_series(
     )
     if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
       signal = signal & df_calc['Chartink_Max_Rule']
+    if apply_config_to_all_versions:
+      signal = _apply_extra_quality_filters(signal, df_calc, cfg)
     return signal
 
   if 'Version 4' in formula_version or 'Chartink' in formula_version:
@@ -511,6 +554,7 @@ def build_signal_series(
       signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
     if cfg.get('use_chartink_max_rule', True):
       signal = signal & df_calc['Chartink_Max_Rule']
+    signal = _apply_extra_quality_filters(signal, df_calc, cfg)
     return signal
 
   # Default: Version 2
@@ -542,6 +586,8 @@ def build_signal_series(
     signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
   if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
     signal = signal & df_calc['Chartink_Max_Rule']
+  if apply_config_to_all_versions:
+    signal = _apply_extra_quality_filters(signal, df_calc, cfg)
   return signal
 
 
@@ -605,13 +651,16 @@ def analyze_single_ticker(
           if pd.notna(df_calc['Accum_Ratio_10d'].values[-1])
           else 1.0
       )
+      atr_pct = (
+          float(df_calc['ATR_Pct'].values[-1])
+          if pd.notna(df_calc['ATR_Pct'].values[-1])
+          else 0.0
+      )
 
       day_high = float(df_calc['High'].values[-1])
       day_low = float(df_calc['Low'].values[-1])
       day_range = day_high - day_low
-      close_pos = (
-          ((entry - day_low) / day_range * 100) if day_range > 0 else 50
-      )
+      close_pos = ((entry - day_low) / day_range * 100) if day_range > 0 else 50
 
       threshold_pos = 87.0 if 'Version 3' in formula_version else 90.0
 
@@ -665,6 +714,7 @@ def analyze_single_ticker(
           'Target Price (₹)': round(target, 2),
           'Day Change (%)': round(float(df_calc['Pct_Change'].values[-1]), 2),
           'RSI': round(rsi_val, 2),
+          'ATR (%)': round(atr_pct, 2),
           'Vol Spike (x)': round(vol_spike, 1),
           'Accum Ratio (10d)': round(accum_ratio, 2),
           'Continuation Score (%)': round(close_pos, 1),
@@ -695,7 +745,9 @@ def filter_ideal_breakout_stock(
     )
     cond_rsi = (df['RSI'] > 62) & (df['RSI'] <= float(cfg['rsi_max']))
   elif 'Version 4' in formula_version or 'Chartink' in formula_version:
-    cond_cont = df['Continuation Score (%)'] >= 75
+    cond_cont = df['Continuation Score (%)'] >= max(
+        75, float(cfg.get('min_close_pos', 70))
+    )
     cond_surge = df['Massive Buying Surge (%)'] >= 0
     cond_vol = df['Vol Spike (x)'] >= float(cfg['vol_mult'])
     cond_accum = df['Accum Ratio (10d)'] >= max(1.4, float(cfg['accum_min']))
@@ -739,7 +791,7 @@ def _passes_ideal_backtest(
     )
   if 'Version 4' in formula_version or 'Chartink' in formula_version:
     return (
-        close_pos >= 75
+        close_pos >= max(75, float(cfg.get('min_close_pos', 70)))
         and buying_surge_pct >= 0
         and vol_spike >= float(cfg['vol_mult'])
         and accum_ratio >= max(1.4, float(cfg['accum_min']))
@@ -813,9 +865,7 @@ def run_3month_backtest(
       row = df_calc.iloc[idx]
 
       entry = float(row['Close'])
-      sl = (
-          float(row['Low_5d']) if pd.notna(row['Low_5d']) else entry * 0.95
-      )
+      sl = float(row['Low_5d']) if pd.notna(row['Low_5d']) else entry * 0.95
       if sl >= entry or (entry - sl) / entry < 0.005:
         sl = entry * 0.965
       risk = entry - sl
@@ -834,9 +884,7 @@ def run_3month_backtest(
       day_high = float(row['High'])
       day_low = float(row['Low'])
       day_range = day_high - day_low
-      close_pos = (
-          ((entry - day_low) / day_range * 100) if day_range > 0 else 50
-      )
+      close_pos = ((entry - day_low) / day_range * 100) if day_range > 0 else 50
       rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
 
       if strict_ideal_only and not _passes_ideal_backtest(
@@ -1215,6 +1263,20 @@ def run_streamlit_app():
         'Max(2, 20d ago High) >= Max(200, 31d ago High)', value=True
     )
 
+    st.markdown('**🛡️ Extra Quality & Risk Filters**')
+    use_trend_filter = st.checkbox(
+        'Trend Filter (Close > EMA20 & EMA50 > EMA200)', value=True
+    )
+    use_ema20_ext_cap = st.checkbox('Cap Distance from 20 EMA', value=True)
+    max_ema20_ext_pct = st.slider(
+        'Max Distance from 20 EMA (%)', 5.0, 35.0, 15.0, step=1.0
+    )
+    use_atr_cap = st.checkbox('Cap Volatility (ATR 14 %)', value=True)
+    max_atr_pct = st.slider('Max ATR(14) %', 2.0, 15.0, 8.0, step=0.5)
+    min_close_pos = st.slider(
+        'Min Day Close Position (%)', 0.0, 95.0, 70.0, step=5.0
+    )
+
   formula_config = {
       'min_close': min_close,
       'pct_min': pct_min,
@@ -1229,6 +1291,12 @@ def run_streamlit_app():
       'rsi_min': float(rsi_filter),
       'rsi_max': float(rsi_max),
       'accum_min': float(accum_min),
+      'use_trend_filter': use_trend_filter,
+      'use_ema20_ext_cap': use_ema20_ext_cap,
+      'max_ema20_ext_pct': float(max_ema20_ext_pct),
+      'use_atr_cap': use_atr_cap,
+      'max_atr_pct': float(max_atr_pct),
+      'min_close_pos': float(min_close_pos),
   }
 
   st.sidebar.markdown('---')
@@ -1407,8 +1475,8 @@ def run_streamlit_app():
       st.caption(
           f'Active Filters → Version: **{bt_version}** | RSI:'
           f' **{rsi_filter}–{int(rsi_max)}** | Vol Mult: **{volume_multiplier}x**'
-          f' | Turnover: **₹{int(turnover_inr):,}** | 500d High:'
-          f' **{use_500d_high}** | Chartink Max: **{use_chartink_max_rule}**'
+          f' | Turnover: **₹{int(turnover_inr):,}** | Trend:'
+          f' **{use_trend_filter}** | ATR Cap: **{max_atr_pct}%**'
       )
 
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
