@@ -188,6 +188,29 @@ def flatten_yfinance_df(df):
   return df
 
 
+def _normalize_date_index(idx):
+  dt_idx = pd.to_datetime(idx, errors='coerce')
+  if isinstance(dt_idx, pd.DatetimeIndex) and dt_idx.tz is not None:
+    dt_idx = dt_idx.tz_localize(None)
+  return dt_idx.normalize()
+
+
+def _normalize_bool_series(series, target_index):
+  if series is None or not isinstance(series, pd.Series) or series.empty:
+    return pd.Series(True, index=target_index, dtype=bool)
+  s = series.copy()
+  s.index = _normalize_date_index(s.index)
+  s = s[~s.index.isna()]
+  s = s[~s.index.duplicated(keep='last')].sort_index()
+  s = s.astype(bool)
+
+  t_idx = _normalize_date_index(target_index)
+  aligned = s.reindex(t_idx, method='ffill')
+  aligned = aligned.where(aligned.notna(), True).astype(bool)
+  aligned.index = target_index
+  return aligned
+
+
 def fetch_nifty_history_series(period='1y'):
   symbols = ['^NSEI', 'NIFTY_50.NS']
   for symbol in symbols:
@@ -198,9 +221,12 @@ def fetch_nifty_history_series(period='1y'):
         nifty = flatten_yfinance_df(nifty)
         if not nifty.empty and len(nifty) >= 20:
           nifty = nifty.dropna(subset=['Open', 'High', 'Low', 'Close'])
+          nifty.index = _normalize_date_index(nifty.index)
+          nifty = nifty[~nifty.index.isna()]
+          nifty = nifty[~nifty.index.duplicated(keep='last')].sort_index()
           nifty['EMA_20'] = nifty['Close'].ewm(span=20, adjust=False).mean()
           nifty['EMA_50'] = nifty['Close'].ewm(span=50, adjust=False).mean()
-          nifty['Bull_20'] = nifty['Close'] > nifty['EMA_20']
+          nifty['Bull_20'] = (nifty['Close'] > nifty['EMA_20']).astype(bool)
           return nifty
       except Exception:
         time.sleep(1)
@@ -327,10 +353,15 @@ def compute_indicator_dataframe(df, return_period_days=20):
   df_calc = df_calc[df_calc['Volume'] > 0]
   if df_calc.empty:
     return df_calc
+  df_calc.index = _normalize_date_index(df_calc.index)
+  df_calc = df_calc[~df_calc.index.isna()]
+  df_calc = df_calc[~df_calc.index.duplicated(keep='last')].sort_index()
 
   df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
   prev_close = df_calc['Close'].shift(1)
-  df_calc['Gap_Pct'] = ((df_calc['Open'] - prev_close) / (prev_close + 1e-10)) * 100
+  df_calc['Gap_Pct'] = (
+      (df_calc['Open'] - prev_close) / (prev_close + 1e-10)
+  ) * 100
 
   df_calc['Vol_SMA20'] = df_calc['Volume'].rolling(20).mean()
   df_calc['Return_20d'] = (
@@ -398,34 +429,41 @@ def compute_indicator_dataframe(df, return_period_days=20):
       .shift(1)
       .reindex(df_calc.index, method='ffill')
       .fillna(False)
+      .astype(bool)
   )
 
   return df_calc
 
 
 def _apply_extra_quality_filters(signal, df_calc, cfg, nifty_bull_series=None):
+  signal = signal.fillna(False).astype(bool)
   if cfg.get('use_trend_filter', False):
-    signal = (
-        signal
-        & (df_calc['Close'] > df_calc['EMA_20'])
+    signal = signal & (
+        (df_calc['Close'] > df_calc['EMA_20'])
         & (df_calc['EMA_50'] > df_calc['EMA_200'])
-    )
+    ).fillna(False)
   if cfg.get('use_ema20_ext_cap', False):
     max_ext = 1.0 + (float(cfg.get('max_ema20_ext_pct', 15.0)) / 100.0)
-    signal = signal & (df_calc['Close'] <= (df_calc['EMA_20'] * max_ext))
+    signal = (
+        signal & (df_calc['Close'] <= (df_calc['EMA_20'] * max_ext))
+    ).fillna(False)
   if cfg.get('use_atr_cap', False):
-    signal = signal & (df_calc['ATR_Pct'] <= float(cfg.get('max_atr_pct', 8.0)))
+    signal = (
+        signal & (df_calc['ATR_Pct'] <= float(cfg.get('max_atr_pct', 8.0)))
+    ).fillna(False)
   min_cp = float(cfg.get('min_close_pos', 0.0))
   if min_cp > 0:
-    signal = signal & (df_calc['Close_Pos_Pct'] >= min_cp)
+    signal = signal & (df_calc['Close_Pos_Pct'] >= min_cp).fillna(False)
   if cfg.get('use_gap_cap', False):
-    signal = signal & (df_calc['Gap_Pct'] <= float(cfg.get('max_gap_pct', 4.0)))
+    signal = (
+        signal & (df_calc['Gap_Pct'] <= float(cfg.get('max_gap_pct', 4.0)))
+    ).fillna(False)
   if cfg.get('use_nr_contraction', False):
-    signal = signal & df_calc['NR_Contraction'].fillna(False)
-  if cfg.get('use_nifty_regime_gate', False) and nifty_bull_series is not None:
-    aligned = nifty_bull_series.reindex(df_calc.index, method='ffill').fillna(True)
+    signal = signal & df_calc['NR_Contraction'].fillna(False).astype(bool)
+  if cfg.get('use_nifty_regime_gate', False):
+    aligned = _normalize_bool_series(nifty_bull_series, df_calc.index)
     signal = signal & aligned
-  return signal
+  return signal.astype(bool)
 
 
 def build_signal_series(
@@ -510,7 +548,7 @@ def build_signal_series(
       signal = _apply_extra_quality_filters(
           signal, df_calc, cfg, nifty_bull_series=nifty_bull_series
       )
-    return signal
+    return signal.fillna(False).astype(bool)
 
   if 'Version 1' in formula_version or formula_version == 'v1':
     cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
@@ -555,7 +593,7 @@ def build_signal_series(
       signal = _apply_extra_quality_filters(
           signal, df_calc, cfg, nifty_bull_series=nifty_bull_series
       )
-    return signal
+    return signal.fillna(False).astype(bool)
 
   if 'Version 4' in formula_version or 'Chartink' in formula_version:
     cond_close = df_calc['Close'] >= float(cfg['min_close'])
@@ -588,7 +626,7 @@ def build_signal_series(
     signal = _apply_extra_quality_filters(
         signal, df_calc, cfg, nifty_bull_series=nifty_bull_series
     )
-    return signal
+    return signal.fillna(False).astype(bool)
 
   # Default: Version 2
   cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
@@ -623,7 +661,7 @@ def build_signal_series(
     signal = _apply_extra_quality_filters(
         signal, df_calc, cfg, nifty_bull_series=nifty_bull_series
     )
-  return signal
+  return signal.fillna(False).astype(bool)
 
 
 def analyze_single_ticker(
@@ -865,7 +903,8 @@ def run_3month_backtest(
   all_dates = set()
   for ticker, df in master_data.items():
     if len(df) >= 200:
-      all_dates.update(df.index.tolist())
+      norm_idx = _normalize_date_index(df.index)
+      all_dates.update(norm_idx[~norm_idx.isna()].tolist())
 
   sorted_dates = sorted(list(all_dates))
   if len(sorted_dates) < backtest_days:
@@ -902,6 +941,8 @@ def run_3month_backtest(
         continue
 
       idx = df_calc.index.get_loc(dt)
+      if isinstance(idx, slice):
+        idx = idx.start
       row = df_calc.iloc[idx]
 
       entry = float(row['Close'])
@@ -982,9 +1023,7 @@ def run_3month_backtest(
           outcome = '🔴 SL Hit (-1R)'
         else:
           is_win = next_pnl_pct > 0
-          outcome = (
-              '🟢 Open Profit (+)' if is_win else '🔴 Open Loss (-)'
-          )
+          outcome = '🟢 Open Profit (+)' if is_win else '🔴 Open Loss (-)'
       elif eval_mode == '2-Day Max High':
         is_win = max_gain_pct > 0
         outcome = '🟢 2D High (+)' if is_win else '🔴 Flat/Loss (-)'
@@ -1081,6 +1120,9 @@ def download_market_data_safe(
             )
             t_data = t_data[t_data['Volume'] > 0]
             if not t_data.empty and len(t_data) >= 50:
+              t_data.index = _normalize_date_index(t_data.index)
+              t_data = t_data[~t_data.index.isna()]
+              t_data = t_data[~t_data.index.duplicated(keep='last')].sort_index()
               local_data[ticker] = t_data
           except Exception:
             continue
@@ -1244,7 +1286,9 @@ def run_streamlit_app():
   @st.cache_data(ttl=1800, show_spinner=False)
   def cached_nifty_series():
     df_n = fetch_nifty_history_series(period='1y')
-    return df_n['Bull_20'] if not df_n.empty else None
+    if df_n.empty or 'Bull_20' not in df_n.columns:
+      return None
+    return df_n['Bull_20'].astype(bool)
 
   @st.cache_data(persist='disk', show_spinner=False)
   def cached_universe():
@@ -1579,23 +1623,26 @@ def run_streamlit_app():
       )
 
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
-        with st.spinner(
-            f'{bt_version} ke liye backtest history evaluate ho raha hai...'
-        ):
-          bt_df = run_3month_backtest(
-              st.session_state['master_market_data'],
-              backtest_days=int(bt_days),
-              formula_version=bt_version,
-              formula_config=formula_config,
-              volume_multiplier=volume_multiplier,
-              rsi_filter=rsi_filter,
-              turnover_limit=min_turnover,
-              strict_ideal_only=strict_ideal,
-              apply_config_to_all_versions=apply_sidebar_cfg,
-              nifty_bull_series=nifty_bull_series,
-              eval_mode=eval_mode,
-          )
-          st.session_state['backtest_history'] = bt_df
+        try:
+          with st.spinner(
+              f'{bt_version} ke liye backtest history evaluate ho raha hai...'
+          ):
+            bt_df = run_3month_backtest(
+                st.session_state['master_market_data'],
+                backtest_days=int(bt_days),
+                formula_version=bt_version,
+                formula_config=formula_config,
+                volume_multiplier=volume_multiplier,
+                rsi_filter=rsi_filter,
+                turnover_limit=min_turnover,
+                strict_ideal_only=strict_ideal,
+                apply_config_to_all_versions=apply_sidebar_cfg,
+                nifty_bull_series=nifty_bull_series,
+                eval_mode=eval_mode,
+            )
+            st.session_state['backtest_history'] = bt_df
+        except Exception as exc:
+          st.error(f'Backtest error: {exc}')
 
       bt_history = st.session_state.get('backtest_history', pd.DataFrame())
       if not bt_history.empty:
