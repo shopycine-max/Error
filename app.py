@@ -1007,9 +1007,25 @@ def run_3month_backtest(
         continue
 
       threshold_pos = 87.0 if 'Version 3' in formula_version else 90.0
-      bonus_score = (
-          30 if (close_pos >= threshold_pos and vol_spike >= 2.5) else 0
-      )
+
+      if close_pos >= threshold_pos and buying_surge_pct >= 200.0:
+        entry_window = '9:15 AM - 9:30 AM'
+      elif close_pos >= (threshold_pos - 5) and buying_surge_pct >= 150.0:
+        entry_window = '9:20 AM - 9:35 AM'
+      else:
+        entry_window = '9:30 AM - 9:45 AM'
+
+      bonus_score = 0
+      if close_pos >= threshold_pos and vol_spike >= 2.5:
+        alert_type = '⭐ Ultimate Explosive Setup'
+        bonus_score = 30
+      elif accum_ratio >= 2.0 and vol_spike >= 2.0:
+        alert_type = '🔥 Massive Heavy Buying'
+      elif accum_ratio >= 1.8:
+        alert_type = '🧱 Steady Accumulation'
+      else:
+        alert_type = '✅ Normal Signal'
+
       is_nr7 = bool(row['Is_NR7']) if cfg.get('use_nr7_bonus', True) else False
       total_score = _compute_clipped_score(
           rsi_val, vol_spike, accum_ratio, close_pos, bonus_score, is_nr7=is_nr7
@@ -1047,6 +1063,8 @@ def run_3month_backtest(
           'Date': dt.strftime('%Y-%m-%d'),
           'Version': formula_version,
           'Serial #1 Symbol': ticker.replace('.NS', ''),
+          'Alert': alert_type,
+          'Entry Window': entry_window,
           'Score': total_score,
           'Entry Price (₹)': round(entry, 2),
           'Stop Loss (₹)': round(sl, 2),
