@@ -1483,7 +1483,7 @@ def run_streamlit_app():
             hide_index=True,
         )
       else:
-        st.caption(Click the button above to run the backtest.')
+        st.caption('Click the button above to run the backtest.')
 
 
 if __name__ == '__main__':
