@@ -331,7 +331,7 @@ def analyze_single_ticker(
     df['Max_500_High_1d_Ago'] = (
         df['High'].shift(1).rolling(window=window_size, min_periods=1).max()
     )
-    df['Low_5d'] = df['Low'].rolling(window=5).min()
+    df['Low_5d'] = df['Low'].rolling(5).min()
 
     candle_range = df['High'] - df['Low']
     real_body_top = df[['Open', 'Close']].max(axis=1)
@@ -406,9 +406,12 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body >= 0.60 Range) ---
     else:
       cond_no_wick = df['Wick_Ratio'] <= 0.15
+      cond_body_strength = (df['Close'] - df['Open']) >= (
+          df['High'] - df['Low']
+      ) * 0.60
       cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
@@ -429,6 +432,7 @@ def analyze_single_ticker(
           & cond9
           & cond_accum
           & cond_no_wick
+          & cond_body_strength
           & cond_breakout
       )
 
@@ -622,7 +626,7 @@ def run_3month_backtest(
     df_calc['Max_500_High_1d_Ago'] = (
         df_calc['High'].shift(1).rolling(window=window_size, min_periods=1).max()
     )
-    df_calc['Low_5d'] = df_calc['Low'].rolling(window=5).min()
+    df_calc['Low_5d'] = df_calc['Low'].rolling(5).min()
 
     candle_range = df_calc['High'] - df_calc['Low']
     real_body_top = df_calc[['Open', 'Close']].max(axis=1)
@@ -700,8 +704,11 @@ def run_3month_backtest(
           & cond_breakout
       )
     else:
-      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
+      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body >= 0.60 Range) ---
       cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
+      cond_body_strength = (df_calc['Close'] - df_calc['Open']) >= (
+          df_calc['High'] - df_calc['Low']
+      ) * 0.60
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
       cond1 = df_calc['Close'] >= 20
       cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
@@ -722,6 +729,7 @@ def run_3month_backtest(
           & cond9
           & cond_accum
           & cond_no_wick
+          & cond_body_strength
           & cond_breakout
       )
 
