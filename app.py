@@ -285,7 +285,7 @@ def analyze_single_ticker(
     ticker,
     df,
     volume_multiplier=2.2,
-    rsi_filter=64,
+    rsi_filter=58,
     turnover_limit=3,
     formula_version='Version 2',
 ):
@@ -336,7 +336,7 @@ def analyze_single_ticker(
     candle_range = df['High'] - df['Low']
     real_body_top = df[['Open', 'Close']].max(axis=1)
     upper_wick = df['High'] - real_body_top
-    df['Wick_Ratio'] = upper_wick / (candle_range + 1e-9)
+    df['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
 
     # --- VERSION 3 SPECIFIC LOGIC ---
     if 'Version 3' in formula_version:
@@ -406,9 +406,9 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.14 & Min 6-Day Return 10.0%) ---
     else:
-      cond_no_wick = df['Wick_Ratio'] <= 0.15
+      cond_no_wick = df['Wick_Ratio'] <= 0.14
       cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
@@ -700,8 +700,8 @@ def run_3month_backtest(
           & cond_breakout
       )
     else:
-      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
-      cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
+      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.14 & Min 6-Day Return 10.0%) ---
+      cond_no_wick = df_calc['Wick_Ratio'] <= 0.14
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
       cond1 = df_calc['Close'] >= 20
       cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
