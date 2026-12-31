@@ -667,6 +667,49 @@ def _compute_clipped_score(
   )
 
 
+def _evaluate_ideal_criteria(
+    *,
+    alert_text,
+    close_pos,
+    buying_surge_pct,
+    vol_spike,
+    accum_ratio,
+    rsi_val,
+    formula_version,
+    formula_config=None,
+    require_ultimate_alert=True,
+):
+  cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+  is_ultimate = '⭐' in str(alert_text) or 'Ultimate' in str(alert_text)
+  if require_ultimate_alert and not is_ultimate:
+    return False
+
+  if 'Version 3' in formula_version:
+    return (
+        close_pos > 87
+        and (150 < buying_surge_pct < 900)
+        and (3.0 <= vol_spike < 9.5)
+        and (1.8 < accum_ratio < 15.0)
+        and (float(cfg['rsi_min']) <= rsi_val <= float(cfg['rsi_max']))
+    )
+  if 'Version 4' in formula_version or 'Chartink' in formula_version:
+    vol_floor = float(cfg.get('vol_mult', 1.0))
+    return (
+        close_pos >= 75
+        and buying_surge_pct >= 0
+        and vol_spike >= vol_floor
+        and accum_ratio >= max(1.4, float(cfg['accum_min']))
+        and (float(cfg['rsi_min']) <= rsi_val <= float(cfg['rsi_max']))
+    )
+  return (
+      close_pos > 80
+      and buying_surge_pct > 120
+      and vol_spike > 2.2
+      and accum_ratio > 1.6
+      and (float(cfg['rsi_min']) <= rsi_val <= min(72.0, float(cfg['rsi_max'])))
+  )
+
+
 def analyze_single_ticker(
     ticker,
     df,
@@ -684,6 +727,7 @@ def analyze_single_ticker(
       return None
 
     cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+    cfg['rsi_min'] = float(rsi_filter)
     ret_days = cfg.get('return_period_days', 20)
     df_calc = compute_indicator_dataframe(
         df, return_period_days=ret_days, nifty_close_series=nifty_close_series
@@ -792,7 +836,23 @@ def analyze_single_ticker(
           if pd.notna(df_calc['RS_vs_Nifty'].values[-1])
           else 0.0
       )
-      is_nr7 = bool(df_calc['Is_NR7'].values[-1]) if cfg.get('use_nr7_bonus', True) else False
+      is_nr7 = (
+          bool(df_calc['Is_NR7'].values[-1])
+          if cfg.get('use_nr7_bonus', True)
+          else False
+      )
+
+      is_ideal = _evaluate_ideal_criteria(
+          alert_text=alert_type,
+          close_pos=close_pos,
+          buying_surge_pct=buying_surge_pct,
+          vol_spike=vol_spike,
+          accum_ratio=accum_ratio,
+          rsi_val=rsi_val,
+          formula_version=formula_version,
+          formula_config=cfg,
+          require_ultimate_alert=True,
+      )
 
       total_score = _compute_clipped_score(
           rsi_val, vol_spike, accum_ratio, close_pos, bonus_score, is_nr7=is_nr7
@@ -801,6 +861,7 @@ def analyze_single_ticker(
       return [{
           'Symbol': ticker.replace('.NS', ''),
           'Version': formula_version,
+          'Ideal': 'Yes' if is_ideal else 'No',
           'Execution Rank': exec_rank,
           'Entry Window': entry_window,
           'Execution Condition': exec_condition,
@@ -831,76 +892,26 @@ def filter_ideal_breakout_stock(
   if df.empty:
     return pd.DataFrame()
   cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
-  cond_alert = df['Alert'].str.contains('⭐|Ultimate', na=False, regex=True)
-
-  if 'Version 3' in formula_version:
-    cond_cont = df['Continuation Score (%)'] > 87
-    cond_surge = (df['Massive Buying Surge (%)'] > 150) & (
-        df['Massive Buying Surge (%)'] < 900
-    )
-    cond_vol = (df['Vol Spike (x)'] >= 3.0) & (df['Vol Spike (x)'] < 9.5)
-    cond_accum = (df['Accum Ratio (10d)'] > 1.8) & (
-        df['Accum Ratio (10d)'] < 15.0
-    )
-    cond_rsi = (df['RSI'] > 62) & (df['RSI'] <= float(cfg['rsi_max']))
-  elif 'Version 4' in formula_version or 'Chartink' in formula_version:
-    cond_cont = df['Continuation Score (%)'] >= 75
-    cond_surge = df['Massive Buying Surge (%)'] >= 0
-    cond_vol = df['Vol Spike (x)'] >= float(cfg['vol_mult'])
-    cond_accum = df['Accum Ratio (10d)'] >= max(1.4, float(cfg['accum_min']))
-    cond_rsi = (df['RSI'] >= float(cfg['rsi_min'])) & (
-        df['RSI'] <= float(cfg['rsi_max'])
-    )
-  else:
-    cond_cont = df['Continuation Score (%)'] > 80
-    cond_surge = df['Massive Buying Surge (%)'] > 120
-    cond_vol = df['Vol Spike (x)'] > 2.2
-    cond_accum = df['Accum Ratio (10d)'] > 1.6
-    cond_rsi = (df['RSI'] >= 58) & (df['RSI'] <= min(72.0, float(cfg['rsi_max'])))
-
-  ideal_df = df[
-      cond_alert & cond_cont & cond_surge & cond_vol & cond_accum & cond_rsi
-  ].copy()
+  mask = df.apply(
+      lambda r: _evaluate_ideal_criteria(
+          alert_text=r.get('Alert', ''),
+          close_pos=float(r.get('Continuation Score (%)', 0.0)),
+          buying_surge_pct=float(r.get('Massive Buying Surge (%)', 0.0)),
+          vol_spike=float(r.get('Vol Spike (x)', 0.0)),
+          accum_ratio=float(r.get('Accum Ratio (10d)', 0.0)),
+          rsi_val=float(r.get('RSI', 0.0)),
+          formula_version=r.get('Version', formula_version),
+          formula_config=cfg,
+          require_ultimate_alert=True,
+      ),
+      axis=1,
+  )
+  ideal_df = df[mask].copy()
   if not ideal_df.empty:
     return ideal_df.sort_values(by='Score', ascending=False).reset_index(
         drop=True
     )
   return pd.DataFrame()
-
-
-def _passes_ideal_backtest(
-    close_pos,
-    buying_surge_pct,
-    vol_spike,
-    accum_ratio,
-    rsi_val,
-    formula_version,
-    formula_config=None,
-):
-  cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
-  if 'Version 3' in formula_version:
-    return (
-        close_pos > 87
-        and (150 < buying_surge_pct < 900)
-        and (3.0 <= vol_spike < 9.5)
-        and (1.8 < accum_ratio < 15.0)
-        and (62 < rsi_val <= float(cfg['rsi_max']))
-    )
-  if 'Version 4' in formula_version or 'Chartink' in formula_version:
-    return (
-        close_pos >= 75
-        and buying_surge_pct >= 0
-        and vol_spike >= float(cfg['vol_mult'])
-        and accum_ratio >= max(1.4, float(cfg['accum_min']))
-        and (float(cfg['rsi_min']) <= rsi_val <= float(cfg['rsi_max']))
-    )
-  return (
-      close_pos > 80
-      and buying_surge_pct > 120
-      and vol_spike > 2.2
-      and accum_ratio > 1.6
-      and (58 <= rsi_val <= min(72.0, float(cfg['rsi_max'])))
-  )
 
 
 # ==============================================================================
@@ -934,6 +945,7 @@ def run_3month_backtest(
 
   daily_candidates = {d: [] for d in test_dates}
   cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+  cfg['rsi_min'] = float(rsi_filter)
   ret_days = cfg.get('return_period_days', 20)
 
   for ticker, df in master_data.items():
@@ -995,17 +1007,6 @@ def run_3month_backtest(
       )
       rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
 
-      if strict_ideal_only and not _passes_ideal_backtest(
-          close_pos=close_pos,
-          buying_surge_pct=buying_surge_pct,
-          vol_spike=vol_spike,
-          accum_ratio=accum_ratio,
-          rsi_val=rsi_val,
-          formula_version=formula_version,
-          formula_config=cfg,
-      ):
-        continue
-
       threshold_pos = 87.0 if 'Version 3' in formula_version else 90.0
 
       if close_pos >= threshold_pos and buying_surge_pct >= 200.0:
@@ -1025,6 +1026,21 @@ def run_3month_backtest(
         alert_type = '🧱 Steady Accumulation'
       else:
         alert_type = '✅ Normal Signal'
+
+      is_ideal = _evaluate_ideal_criteria(
+          alert_text=alert_type,
+          close_pos=close_pos,
+          buying_surge_pct=buying_surge_pct,
+          vol_spike=vol_spike,
+          accum_ratio=accum_ratio,
+          rsi_val=rsi_val,
+          formula_version=formula_version,
+          formula_config=cfg,
+          require_ultimate_alert=True,
+      )
+
+      if strict_ideal_only and not is_ideal:
+        continue
 
       is_nr7 = bool(row['Is_NR7']) if cfg.get('use_nr7_bonus', True) else False
       total_score = _compute_clipped_score(
@@ -1063,6 +1079,7 @@ def run_3month_backtest(
           'Date': dt.strftime('%Y-%m-%d'),
           'Version': formula_version,
           'Serial #1 Symbol': ticker.replace('.NS', ''),
+          'Ideal': 'Yes' if is_ideal else 'No',
           'Alert': alert_type,
           'Entry Window': entry_window,
           'Score': total_score,
