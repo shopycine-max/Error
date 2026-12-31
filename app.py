@@ -281,6 +281,42 @@ def fetch_mega_nse_universe():
   return fallback
 
 
+def build_v2_pro_conditions(
+    df, volume_multiplier=2.2, rsi_filter=58, turnover_limit=3
+):
+  close_pos_ratio = (df['Close'] - df['Low']) / (
+      (df['High'] - df['Low']) + 1e-10
+  )
+
+  cond_no_wick = df['Wick_Ratio'] <= 0.15
+  cond_close_pos = close_pos_ratio >= 0.80
+  cond_breakout = df['Close'] > df['High_20_Prev']
+  cond_price = df['Close'] >= 20
+  cond_day_chg = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
+  cond_vol = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
+  cond_ret_6d = (df['Return_6d'] >= 10.0) & (df['Return_6d'] <= 30.0)
+  cond_turnover = df['Turnover'] > (turnover_limit * 10000000)
+  cond_rsi = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 72)
+  cond_trend = (df['Close'] > df['EMA_20']) & (df['EMA_20'] > df['EMA_50'])
+  cond_stretch = df['Close'] <= (df['EMA_20'] * 1.15)
+  cond_accum = df['Accum_Ratio_10d'] >= 1.5
+
+  return (
+      cond_price
+      & cond_day_chg
+      & cond_vol
+      & cond_ret_6d
+      & cond_turnover
+      & cond_rsi
+      & cond_trend
+      & cond_stretch
+      & cond_accum
+      & cond_no_wick
+      & cond_close_pos
+      & cond_breakout
+  )
+
+
 def analyze_single_ticker(
     ticker,
     df,
@@ -331,7 +367,7 @@ def analyze_single_ticker(
     df['Max_500_High_1d_Ago'] = (
         df['High'].shift(1).rolling(window=window_size, min_periods=1).max()
     )
-    df['Low_5d'] = df['Low'].rolling(5).min()
+    df['Low_5d'] = df['Low'].rolling(window=5).min()
 
     candle_range = df['High'] - df['Low']
     real_body_top = df[['Open', 'Close']].max(axis=1)
@@ -406,12 +442,14 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body <= 0.60 Range) ---
+    # --- VERSION 2 PRO LOGIC (Extension Cap + Trend Alignment) ---
+    elif 'Version 2 Pro' in formula_version:
+      df['Signal'] = build_v2_pro_conditions(
+          df, volume_multiplier, rsi_filter, turnover_limit
+      )
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
     else:
       cond_no_wick = df['Wick_Ratio'] <= 0.15
-      cond_body_strength = (df['Close'] - df['Open']) <= (
-          df['High'] - df['Low']
-      ) * 0.60
       cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
@@ -432,7 +470,6 @@ def analyze_single_ticker(
           & cond9
           & cond_accum
           & cond_no_wick
-          & cond_body_strength
           & cond_breakout
       )
 
@@ -626,7 +663,7 @@ def run_3month_backtest(
     df_calc['Max_500_High_1d_Ago'] = (
         df_calc['High'].shift(1).rolling(window=window_size, min_periods=1).max()
     )
-    df_calc['Low_5d'] = df_calc['Low'].rolling(5).min()
+    df_calc['Low_5d'] = df_calc['Low'].rolling(window=5).min()
 
     candle_range = df_calc['High'] - df_calc['Low']
     real_body_top = df_calc[['Open', 'Close']].max(axis=1)
@@ -703,12 +740,13 @@ def run_3month_backtest(
           & cond_no_wick
           & cond_breakout
       )
+    elif 'Version 2 Pro' in formula_version:
+      df_calc['Signal'] = build_v2_pro_conditions(
+          df_calc, volume_multiplier=2.2, rsi_filter=58, turnover_limit=3
+      )
     else:
-      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body <= 0.60 Range) ---
+      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
       cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
-      cond_body_strength = (df_calc['Close'] - df_calc['Open']) <= (
-          df_calc['High'] - df_calc['Low']
-      ) * 0.60
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
       cond1 = df_calc['Close'] >= 20
       cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
@@ -729,7 +767,6 @@ def run_3month_backtest(
           & cond9
           & cond_accum
           & cond_no_wick
-          & cond_body_strength
           & cond_breakout
       )
 
@@ -835,7 +872,7 @@ def run_3month_backtest(
             'Vol Spike': f'{round(vol_spike, 1)}x',
             'Accum Ratio (10d)': round(accum_ratio, 2),
             'Massive Buying Surge (%)': round(buying_surge_pct, 1),
-            'Max Gain (Next 2 Days)': f'+{max_gain_pct}%',
+            'Max Gain (Next 2 Days)': f'{max_gain_pct:+}%',
             'Outcome': outcome,
         })
 
@@ -1151,6 +1188,7 @@ def run_streamlit_app():
   formula_version = st.sidebar.selectbox(
       '📊 Strategy Formula Version',
       [
+          'Version 2 Pro (Extension Cap + Trend Filter)',
           'Version 2 (Without 500-day High)',
           'Version 1 (With 500-day High & Strict Filters)',
           'Version 3 (Weekly Breakout & High Win-Rate Filters)',
@@ -1418,6 +1456,7 @@ def run_streamlit_app():
       bt_version = st.selectbox(
           '📊 Backtest Version',
           [
+              'Version 2 Pro (Extension Cap + Trend Filter)',
               'Version 3 (Weekly Breakout & High Win-Rate Filters)',
               'Version 2 (Without 500-day High)',
               'Version 1 (With 500-day High & Strict Filters)',
