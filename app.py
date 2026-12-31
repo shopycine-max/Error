@@ -406,10 +406,10 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body >= 0.60 Range) ---
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body <= 0.60 Range) ---
     else:
       cond_no_wick = df['Wick_Ratio'] <= 0.15
-      cond_body_strength = (df['Close'] - df['Open']) >= (
+      cond_body_strength = (df['Close'] - df['Open']) <= (
           df['High'] - df['Low']
       ) * 0.60
       cond_breakout = df['Close'] > df['High_20_Prev']
@@ -704,9 +704,9 @@ def run_3month_backtest(
           & cond_breakout
       )
     else:
-      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body >= 0.60 Range) ---
+      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15, Min 6-Day Return 10.0% & Candle Body <= 0.60 Range) ---
       cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
-      cond_body_strength = (df_calc['Close'] - df_calc['Open']) >= (
+      cond_body_strength = (df_calc['Close'] - df_calc['Open']) <= (
           df_calc['High'] - df_calc['Low']
       ) * 0.60
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
