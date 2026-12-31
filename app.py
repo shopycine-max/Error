@@ -1109,7 +1109,7 @@ def run_streamlit_app():
       unsafe_allow_html=True,
   )
 
-  st.title('Ashiyana Dashboard Pro Max 🚀')
+  st.title('Error Dashboard Pro Max 🚀')
   st.caption(
       'Engine Upgraded ⚙️ (NIFTY 50 Trend Filter, Execution Rank & Version 3'
       ' Weekly High Win-Rate Option Integrated ⚡)'
