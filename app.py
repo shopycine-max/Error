@@ -1431,7 +1431,7 @@ def run_streamlit_app():
     else:
       if st.button('🔄 Run Backtest Analysis', key='backtest_btn'):
         with st.spinner(
-            f'Pichle {bt_days} Evaluating Serial #1 trading day '
+            f'Previous {bt_days} Days Evaluating Serial #1 trading day '
             ' history..."'
         ):
           bt_df = run_3month_backtest(
