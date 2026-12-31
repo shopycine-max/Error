@@ -760,6 +760,15 @@ def run_3month_backtest(
           ((entry - day_low) / day_range * 100) if day_range > 0 else 50
       )
 
+      threshold_pos = 87.0 if 'Version 3' in formula_version else 90.0
+
+      if close_pos >= threshold_pos and buying_surge_pct >= 200.0:
+        entry_window = '9:15 AM - 9:30 AM'
+      elif close_pos >= (threshold_pos - 5) and buying_surge_pct >= 150.0:
+        entry_window = '9:20 AM - 9:35 AM'
+      else:
+        entry_window = '9:30 AM - 9:45 AM'
+
       if 'Version 3' in formula_version:
         ideal_match = (
             close_pos > 87
@@ -778,6 +787,15 @@ def run_3month_backtest(
             and (58 <= float(row['RSI']) <= 72)
         )
         bonus_score = 30 if (close_pos >= 90.0 and vol_spike >= 2.5) else 0
+
+      if close_pos >= threshold_pos and vol_spike >= 2.5:
+        alert_type = '⭐ Ultimate Explosive Setup'
+      elif accum_ratio >= 2.0 and vol_spike >= 2.0:
+        alert_type = '🔥 Massive Heavy Buying'
+      elif accum_ratio >= 1.8:
+        alert_type = '🧱 Steady Accumulation'
+      else:
+        alert_type = '✅ Normal Signal'
 
       if ideal_match:
         rsi_val = float(row['RSI']) if pd.notna(row['RSI']) else 50.0
@@ -816,6 +834,8 @@ def run_3month_backtest(
         daily_candidates[dt].append({
             'Date': dt.strftime('%Y-%m-%d'),
             'Serial #1 Symbol': ticker.replace('.NS', ''),
+            'Alert': alert_type,
+            'Execution Time': entry_window,
             'Score': total_score,
             'Entry Price (₹)': round(entry, 2),
             'Stop Loss (₹)': round(sl, 2),
