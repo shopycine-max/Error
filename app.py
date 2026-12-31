@@ -406,9 +406,9 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.14 & Min 6-Day Return 10.0%) ---
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
     else:
-      cond_no_wick = df['Wick_Ratio'] <= 0.14
+      cond_no_wick = df['Wick_Ratio'] <= 0.15
       cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
@@ -700,8 +700,8 @@ def run_3month_backtest(
           & cond_breakout
       )
     else:
-      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.14 & Min 6-Day Return 10.0%) ---
-      cond_no_wick = df_calc['Wick_Ratio'] <= 0.14
+      # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
+      cond_no_wick = df_calc['Wick_Ratio'] <= 0.15
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
       cond1 = df_calc['Close'] >= 20
       cond2 = (df_calc['Pct_Change'] >= 1.0) & (df_calc['Pct_Change'] <= 12.0)
