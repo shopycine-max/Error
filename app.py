@@ -8,6 +8,7 @@ import smtplib
 import sys
 import time
 
+import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
@@ -40,7 +41,7 @@ DEFAULT_FORMULA_CONFIG = {
     'pct_min': 1.0,
     'pct_max': 11.0,
     'vol_mult': 1.0,
-    'return_period_days': 20,
+    'return_period_days': 6,
     'return_20d_min': 3.0,
     'turnover_inr': 500000000,  # 50 Cr (Chartink screenshot value)
     'use_500d_high': True,
@@ -49,6 +50,17 @@ DEFAULT_FORMULA_CONFIG = {
     'rsi_min': 58.0,
     'rsi_max': 75.0,
     'accum_min': 1.5,
+    # Pro quality filters
+    'use_atr_ext_filter': True,
+    'max_ext_atr': 3.2,
+    'use_gap_filter': True,
+    'max_gap_pct': 6.0,
+    'use_rs_filter': False,
+    'min_rs_vs_nifty': 0.0,
+    'use_adx_filter': False,
+    'min_adx': 20.0,
+    'use_nr7_bonus': True,
+    'history_period': '2y',
 }
 
 
@@ -176,14 +188,15 @@ def flatten_yfinance_df(df):
   return df
 
 
-def fetch_nifty_market_status():
+def fetch_nifty_market_status(return_series=False):
   symbols = ['^NSEI', 'NIFTY_50.NS']
   for symbol in symbols:
     for attempt in range(2):
       try:
         nifty_ticker = yf.Ticker(symbol, session=session)
-        nifty = nifty_ticker.history(period='6mo', interval='1d')
+        nifty = nifty_ticker.history(period='2y', interval='1d')
         if not nifty.empty and len(nifty) >= 20:
+          nifty = flatten_yfinance_df(nifty)
           nifty['EMA_20'] = nifty['Close'].ewm(span=20, adjust=False).mean()
           last_close = float(nifty['Close'].iloc[-1])
           last_ema20 = float(nifty['EMA_20'].iloc[-1])
@@ -203,7 +216,7 @@ def fetch_nifty_market_status():
               if is_bullish
               else '🔴 AVOID / BEARISH TREND'
           )
-          return {
+          out = {
               'status': status_text,
               'is_bullish': is_bullish,
               'nifty_close': round(last_close, 2),
@@ -214,11 +227,14 @@ def fetch_nifty_market_status():
               'sup_20d': sup_20d,
               'res_20d': res_20d,
           }
+          if return_series:
+            out['close_series'] = nifty['Close']
+          return out
       except Exception:
         time.sleep(1)
         continue
 
-  return {
+  out = {
       'status': '⚠️ UNKNOWN (Bypassed Rate Limit)',
       'is_bullish': True,
       'nifty_close': 0.0,
@@ -229,6 +245,9 @@ def fetch_nifty_market_status():
       'sup_20d': 0.0,
       'res_20d': 0.0,
   }
+  if return_series:
+    out['close_series'] = None
+  return out
 
 
 def fetch_mega_nse_universe():
@@ -300,18 +319,20 @@ def fetch_mega_nse_universe():
   return fallback
 
 
-def compute_indicator_dataframe(df, return_period_days=20):
+def compute_indicator_dataframe(
+    df, return_period_days=20, nifty_close_series=None
+):
   df_calc = df.copy().dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume'])
   df_calc = df_calc[df_calc['Volume'] > 0]
   if df_calc.empty:
     return df_calc
 
+  ret_period = int(max(1, return_period_days))
   df_calc['Pct_Change'] = df_calc['Close'].pct_change() * 100
   df_calc['Vol_SMA20'] = df_calc['Volume'].rolling(20).mean()
-  df_calc['Return_20d'] = (
-      df_calc['Close'].pct_change(periods=int(max(1, return_period_days))) * 100
-  )
+  df_calc['Return_20d'] = df_calc['Close'].pct_change(periods=ret_period) * 100
   df_calc['Turnover'] = df_calc['Close'] * df_calc['Volume']
+  df_calc['Median_Turnover_20d'] = df_calc['Turnover'].rolling(20).median()
 
   df_calc['Is_Green'] = df_calc['Close'] > df_calc['Open']
   df_calc['Green_Vol'] = df_calc['Volume'].where(df_calc['Is_Green'], 0)
@@ -326,6 +347,7 @@ def compute_indicator_dataframe(df, return_period_days=20):
   df_calc['EMA_50'] = df_calc['Close'].ewm(span=50, adjust=False).mean()
   df_calc['EMA_200'] = df_calc['Close'].ewm(span=200, adjust=False).mean()
 
+  # RSI (14)
   delta = df_calc['Close'].diff()
   gain = delta.clip(lower=0)
   loss = -delta.clip(upper=0)
@@ -333,6 +355,75 @@ def compute_indicator_dataframe(df, return_period_days=20):
   avg_loss = loss.ewm(com=13, adjust=False).mean()
   rs = avg_gain / (avg_loss + 1e-10)
   df_calc['RSI'] = 100 - (100 / (1 + rs))
+
+  # ATR (14) & Extension
+  prev_close = df_calc['Close'].shift(1)
+  tr = pd.concat(
+      [
+          df_calc['High'] - df_calc['Low'],
+          (df_calc['High'] - prev_close).abs(),
+          (df_calc['Low'] - prev_close).abs(),
+      ],
+      axis=1,
+  ).max(axis=1)
+  df_calc['ATR_14'] = tr.ewm(alpha=1 / 14, adjust=False).mean()
+  df_calc['Ext_ATR'] = (df_calc['Close'] - df_calc['EMA_20']) / (
+      df_calc['ATR_14'] + 1e-10
+  )
+
+  # Gap & NR7 volatility contraction
+  df_calc['Gap_Pct'] = (
+      (df_calc['Open'] - prev_close) / (prev_close + 1e-10)
+  ) * 100
+  candle_range = df_calc['High'] - df_calc['Low']
+  df_calc['Is_NR7'] = (
+      (candle_range < candle_range.shift(1).rolling(6).min()).fillna(False)
+  )
+
+  # ADX (14)
+  up_move = df_calc['High'].diff()
+  down_move = -df_calc['Low'].diff()
+  plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+  minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+  atr_smooth = tr.ewm(alpha=1 / 14, adjust=False).mean()
+  plus_di = (
+      100
+      * pd.Series(plus_dm, index=df_calc.index)
+      .ewm(alpha=1 / 14, adjust=False)
+      .mean()
+      / (atr_smooth + 1e-10)
+  )
+  minus_di = (
+      100
+      * pd.Series(minus_dm, index=df_calc.index)
+      .ewm(alpha=1 / 14, adjust=False)
+      .mean()
+      / (atr_smooth + 1e-10)
+  )
+  dx = (100 * (plus_di - minus_di).abs() / (plus_di + minus_di + 1e-10)).fillna(
+      0.0
+  )
+  df_calc['ADX_14'] = dx.ewm(alpha=1 / 14, adjust=False).mean()
+
+  # Relative Strength vs NIFTY 50 over same return period
+  if nifty_close_series is not None and not nifty_close_series.empty:
+    n_idx = nifty_close_series.index
+    if hasattr(df_calc.index, 'tz') and df_calc.index.tz is not None:
+      df_naive = df_calc.index.tz_convert('Asia/Kolkata').tz_localize(None)
+    else:
+      df_naive = pd.DatetimeIndex(df_calc.index)
+    if hasattr(n_idx, 'tz') and n_idx.tz is not None:
+      n_series = nifty_close_series.copy()
+      n_series.index = n_idx.tz_convert('Asia/Kolkata').tz_localize(None)
+    else:
+      n_series = nifty_close_series
+    n_aligned = n_series.reindex(df_naive).ffill()
+    n_ret = n_aligned.pct_change(periods=ret_period).to_numpy() * 100
+    df_calc['RS_vs_Nifty'] = df_calc['Return_20d'] - pd.Series(
+        n_ret, index=df_calc.index
+    )
+  else:
+    df_calc['RS_vs_Nifty'] = np.nan
 
   window_size = max(10, min(500, len(df_calc) - 2))
   df_calc['Max_500_High_1d_Ago'] = (
@@ -345,7 +436,6 @@ def compute_indicator_dataframe(df, return_period_days=20):
   max_200_31d_ago = df_calc['High'].shift(31).rolling(200, min_periods=1).max()
   df_calc['Chartink_Max_Rule'] = max_2_20d_ago >= max_200_31d_ago
 
-  candle_range = df_calc['High'] - df_calc['Low']
   real_body_top = df_calc[['Open', 'Close']].max(axis=1)
   upper_wick = df_calc['High'] - real_body_top
   df_calc['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
@@ -361,6 +451,21 @@ def compute_indicator_dataframe(df, return_period_days=20):
   )
 
   return df_calc
+
+
+def _apply_pro_quality_filters(signal, df_calc, cfg):
+  if cfg.get('use_atr_ext_filter', True):
+    signal = signal & (df_calc['Ext_ATR'] <= float(cfg.get('max_ext_atr', 3.2)))
+  if cfg.get('use_gap_filter', True):
+    signal = signal & (df_calc['Gap_Pct'] <= float(cfg.get('max_gap_pct', 6.0)))
+  if cfg.get('use_adx_filter', False):
+    signal = signal & (df_calc['ADX_14'] >= float(cfg.get('min_adx', 20.0)))
+  if cfg.get('use_rs_filter', False) and df_calc['RS_vs_Nifty'].notna().any():
+    signal = signal & (
+        df_calc['RS_vs_Nifty'].fillna(0.0)
+        >= float(cfg.get('min_rs_vs_nifty', 0.0))
+    )
+  return signal
 
 
 def build_signal_series(
@@ -440,7 +545,7 @@ def build_signal_series(
       signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
     if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
       signal = signal & df_calc['Chartink_Max_Rule']
-    return signal
+    return _apply_pro_quality_filters(signal, df_calc, cfg)
 
   if 'Version 1' in formula_version or formula_version == 'v1':
     cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
@@ -481,7 +586,7 @@ def build_signal_series(
     )
     if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
       signal = signal & df_calc['Chartink_Max_Rule']
-    return signal
+    return _apply_pro_quality_filters(signal, df_calc, cfg)
 
   if 'Version 4' in formula_version or 'Chartink' in formula_version:
     cond_close = df_calc['Close'] >= float(cfg['min_close'])
@@ -511,7 +616,7 @@ def build_signal_series(
       signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
     if cfg.get('use_chartink_max_rule', True):
       signal = signal & df_calc['Chartink_Max_Rule']
-    return signal
+    return _apply_pro_quality_filters(signal, df_calc, cfg)
 
   # Default: Version 2
   cond_no_wick = df_calc['Wick_Ratio'] <= wick_max_val
@@ -542,7 +647,24 @@ def build_signal_series(
     signal = signal & (df_calc['Close'] >= df_calc['Max_500_High_1d_Ago'])
   if apply_config_to_all_versions and cfg.get('use_chartink_max_rule', False):
     signal = signal & df_calc['Chartink_Max_Rule']
-  return signal
+  return _apply_pro_quality_filters(signal, df_calc, cfg)
+
+
+def _compute_clipped_score(
+    rsi_val, vol_spike, accum_ratio, close_pos, bonus_score, is_nr7=False
+):
+  vol_c = float(np.clip(vol_spike, 0.0, 10.0))
+  acc_c = float(np.clip(accum_ratio, 0.0, 12.0))
+  nr7_bonus = 10.0 if is_nr7 else 0.0
+  return round(
+      rsi_val
+      + (vol_c * 5.0)
+      + (acc_c * 10.0)
+      + (close_pos / 2.0)
+      + bonus_score
+      + nr7_bonus,
+      2,
+  )
 
 
 def analyze_single_ticker(
@@ -554,14 +676,18 @@ def analyze_single_ticker(
     formula_version='Version 2',
     formula_config=None,
     apply_config_to_all_versions=True,
+    nifty_close_series=None,
 ):
   try:
     req_len = 200 if 'Version 3' in formula_version else 50
     if len(df) < req_len:
       return None
 
-    ret_days = (formula_config or {}).get('return_period_days', 20)
-    df_calc = compute_indicator_dataframe(df, return_period_days=ret_days)
+    cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+    ret_days = cfg.get('return_period_days', 20)
+    df_calc = compute_indicator_dataframe(
+        df, return_period_days=ret_days, nifty_close_series=nifty_close_series
+    )
     if len(df_calc) < req_len:
       return None
 
@@ -571,7 +697,7 @@ def analyze_single_ticker(
         rsi_filter=rsi_filter,
         turnover_limit=turnover_limit,
         formula_version=formula_version,
-        formula_config=formula_config,
+        formula_config=cfg,
         apply_config_to_all_versions=apply_config_to_all_versions,
     )
 
@@ -586,11 +712,18 @@ def analyze_single_ticker(
 
     if is_signal and pd.notna(last_close_val):
       entry = float(last_close_val)
-      sl = (
+      atr_val = (
+          float(df_calc['ATR_14'].values[-1])
+          if pd.notna(df_calc['ATR_14'].values[-1])
+          else entry * 0.02
+      )
+      low_5d = (
           float(df_calc['Low_5d'].values[-1])
           if pd.notna(df_calc['Low_5d'].values[-1])
           else entry * 0.95
       )
+      atr_sl = entry - (1.5 * atr_val)
+      sl = max(low_5d, atr_sl) if low_5d < entry else atr_sl
       if sl >= entry or (entry - sl) / entry < 0.005:
         sl = entry * 0.965
       risk = entry - sl
@@ -644,13 +777,25 @@ def analyze_single_ticker(
           if pd.notna(df_calc['RSI'].values[-1])
           else 50.0
       )
-      total_score = round(
-          rsi_val
-          + (vol_spike * 5)
-          + (accum_ratio * 10)
-          + (close_pos / 2)
-          + bonus_score,
-          2,
+      ext_atr = (
+          float(df_calc['Ext_ATR'].values[-1])
+          if pd.notna(df_calc['Ext_ATR'].values[-1])
+          else 0.0
+      )
+      adx_val = (
+          float(df_calc['ADX_14'].values[-1])
+          if pd.notna(df_calc['ADX_14'].values[-1])
+          else 0.0
+      )
+      rs_val = (
+          float(df_calc['RS_vs_Nifty'].values[-1])
+          if pd.notna(df_calc['RS_vs_Nifty'].values[-1])
+          else 0.0
+      )
+      is_nr7 = bool(df_calc['Is_NR7'].values[-1]) if cfg.get('use_nr7_bonus', True) else False
+
+      total_score = _compute_clipped_score(
+          rsi_val, vol_spike, accum_ratio, close_pos, bonus_score, is_nr7=is_nr7
       )
 
       return [{
@@ -665,6 +810,10 @@ def analyze_single_ticker(
           'Target Price (₹)': round(target, 2),
           'Day Change (%)': round(float(df_calc['Pct_Change'].values[-1]), 2),
           'RSI': round(rsi_val, 2),
+          'ADX (14)': round(adx_val, 1),
+          'ATR Ext (x)': round(ext_atr, 2),
+          'RS vs Nifty (%)': round(rs_val, 2),
+          'NR7': 'Yes' if is_nr7 else 'No',
           'Vol Spike (x)': round(vol_spike, 1),
           'Accum Ratio (10d)': round(accum_ratio, 2),
           'Continuation Score (%)': round(close_pos, 1),
@@ -767,6 +916,7 @@ def run_3month_backtest(
     turnover_limit=3,
     strict_ideal_only=True,
     apply_config_to_all_versions=True,
+    nifty_close_series=None,
 ):
   if not master_data:
     return pd.DataFrame()
@@ -783,13 +933,16 @@ def run_3month_backtest(
     test_dates = sorted_dates[-backtest_days:]
 
   daily_candidates = {d: [] for d in test_dates}
-  ret_days = (formula_config or {}).get('return_period_days', 20)
+  cfg = {**DEFAULT_FORMULA_CONFIG, **(formula_config or {})}
+  ret_days = cfg.get('return_period_days', 20)
 
   for ticker, df in master_data.items():
     if len(df) < 200:
       continue
 
-    df_calc = compute_indicator_dataframe(df, return_period_days=ret_days)
+    df_calc = compute_indicator_dataframe(
+        df, return_period_days=ret_days, nifty_close_series=nifty_close_series
+    )
     if len(df_calc) < 200:
       continue
 
@@ -799,7 +952,7 @@ def run_3month_backtest(
         rsi_filter=rsi_filter,
         turnover_limit=turnover_limit,
         formula_version=formula_version,
-        formula_config=formula_config,
+        formula_config=cfg,
         apply_config_to_all_versions=apply_config_to_all_versions,
     )
 
@@ -813,9 +966,12 @@ def run_3month_backtest(
       row = df_calc.iloc[idx]
 
       entry = float(row['Close'])
-      sl = (
-          float(row['Low_5d']) if pd.notna(row['Low_5d']) else entry * 0.95
+      atr_val = (
+          float(row['ATR_14']) if pd.notna(row['ATR_14']) else entry * 0.02
       )
+      low_5d = float(row['Low_5d']) if pd.notna(row['Low_5d']) else entry * 0.95
+      atr_sl = entry - (1.5 * atr_val)
+      sl = max(low_5d, atr_sl) if low_5d < entry else atr_sl
       if sl >= entry or (entry - sl) / entry < 0.005:
         sl = entry * 0.965
       risk = entry - sl
@@ -846,7 +1002,7 @@ def run_3month_backtest(
           accum_ratio=accum_ratio,
           rsi_val=rsi_val,
           formula_version=formula_version,
-          formula_config=formula_config,
+          formula_config=cfg,
       ):
         continue
 
@@ -854,13 +1010,9 @@ def run_3month_backtest(
       bonus_score = (
           30 if (close_pos >= threshold_pos and vol_spike >= 2.5) else 0
       )
-      total_score = round(
-          rsi_val
-          + (vol_spike * 5)
-          + (accum_ratio * 10)
-          + (close_pos / 2)
-          + bonus_score,
-          2,
+      is_nr7 = bool(row['Is_NR7']) if cfg.get('use_nr7_bonus', True) else False
+      total_score = _compute_clipped_score(
+          rsi_val, vol_spike, accum_ratio, close_pos, bonus_score, is_nr7=is_nr7
       )
 
       future_df = df_calc.iloc[idx + 1 : idx + 3]
@@ -871,15 +1023,22 @@ def run_3month_backtest(
 
       if idx + 1 < len(df_calc):
         next_day = df_calc.iloc[idx + 1]
+        next_open = float(next_day['Open'])
         next_high = round(float(next_day['High']), 2)
         next_low = round(float(next_day['Low']), 2)
         next_pnl_pct = round(
             ((float(next_day['Close']) - entry) / entry) * 100, 2
         )
+        open_to_close_pct = round(
+            ((float(next_day['Close']) - next_open) / (next_open + 1e-10))
+            * 100,
+            2,
+        )
       else:
         next_high = round(entry, 2)
         next_low = round(entry, 2)
         next_pnl_pct = 0.0
+        open_to_close_pct = 0.0
 
       is_win = next_pnl_pct > 0
       outcome = '🟢 Next Day Profit (+)' if is_win else '🔴 Next Day Loss (-)'
@@ -895,6 +1054,7 @@ def run_3month_backtest(
           'Next High (₹)': next_high,
           'Next Low (₹)': next_low,
           'Next Day PnL (%)': f'{next_pnl_pct:+}%',
+          'Next O->C (%)': f'{open_to_close_pct:+}%',
           'RSI': round(rsi_val, 1),
           'Vol Spike': f'{round(vol_spike, 1)}x',
           'Accum Ratio (10d)': round(accum_ratio, 2),
@@ -918,7 +1078,7 @@ def run_3month_backtest(
 # ==============================================================================
 def download_market_data_safe(
     tickers,
-    period='1y',
+    period='2y',
     interval='1d',
     chunk_size=40,
     sleep_sec=0.5,
@@ -1050,7 +1210,8 @@ def run_headless_scan():
     log_msg(f'⏸️ Skipping Scan: {reason}', 'warning')
     return
 
-  nifty = fetch_nifty_market_status()
+  nifty = fetch_nifty_market_status(return_series=True)
+  nifty_series = nifty.get('close_series')
   log_msg(
       f"Nifty Status: {nifty['status']} | S1: ₹{nifty['s1']} | R1:"
       f" ₹{nifty['r1']}",
@@ -1059,7 +1220,7 @@ def run_headless_scan():
 
   tickers = fetch_mega_nse_universe()
   cached_master = download_market_data_safe(
-      tickers, period='1y', interval='1d', chunk_size=40, sleep_sec=0.5
+      tickers, period='2y', interval='1d', chunk_size=40, sleep_sec=0.5
   )
   if not cached_master:
     log_msg('❌ No stock data downloaded.', 'error')
@@ -1068,7 +1229,18 @@ def run_headless_scan():
   results = []
   with ThreadPoolExecutor(max_workers=6) as executor:
     futures = {
-        executor.submit(analyze_single_ticker, ticker, df): ticker
+        executor.submit(
+            analyze_single_ticker,
+            ticker,
+            df,
+            2.2,
+            58,
+            3,
+            'Version 2',
+            DEFAULT_FORMULA_CONFIG,
+            True,
+            nifty_series,
+        ): ticker
         for ticker, df in cached_master.items()
     }
     for future in as_completed(futures):
@@ -1118,19 +1290,19 @@ def run_streamlit_app():
 
   @st.cache_data(ttl=1800, show_spinner=False)
   def cached_nifty_status():
-    return fetch_nifty_market_status()
+    return fetch_nifty_market_status(return_series=True)
 
   @st.cache_data(persist='disk', show_spinner=False)
   def cached_universe():
     return fetch_mega_nse_universe()
 
   @st.cache_data(ttl=900, show_spinner=False)
-  def download_all_market_data(tickers):
+  def download_all_market_data(tickers, history_period='2y'):
     status_text = st.empty()
     progress_bar = st.progress(0)
     cached_master = download_market_data_safe(
         tickers,
-        period='1y',
+        period=history_period,
         interval='1d',
         chunk_size=40,
         sleep_sec=0.5,
@@ -1143,11 +1315,12 @@ def run_streamlit_app():
 
   st.title('Ashiyana Dashboard Pro Max 🚀')
   st.caption(
-      'Engine Upgraded ⚙️ (NIFTY 50 Trend Filter, Formula Modifier,'
-      ' Version-Selectable Backtest & Chartink EXTRADAY Support ⚡)'
+      'Engine Upgraded ⚙️ (ATR Extension, ADX, RS vs NIFTY, NR7, Gap Filter,'
+      ' Clipped Scoring & Chartink EXTRADAY Support ⚡)'
   )
 
   nifty_info = cached_nifty_status()
+  nifty_series = nifty_info.get('close_series')
   if nifty_info['is_bullish']:
     st.success(
         f"### 🟢 NIFTY 50 TREND STATUS: **{nifty_info['status']}**\n\n"
@@ -1181,6 +1354,9 @@ def run_streamlit_app():
   min_turnover = st.sidebar.number_input(
       'Minimum Daily Turnover (₹ Crores)', min_value=1, max_value=100, value=50
   )
+  history_period = st.sidebar.selectbox(
+      'Download History Period', ['1y', '2y', '3y'], index=1
+  )
 
   with st.sidebar.expander('🧪 Modify Formula Rules (Chartink Style)', expanded=True):
     min_close = st.number_input('Min Close (₹)', min_value=1.0, value=20.0, step=5.0)
@@ -1190,7 +1366,7 @@ def run_streamlit_app():
         'Return Period (Days)',
         min_value=1,
         max_value=250,
-        value=20,
+        value=6,
         step=1,
     )
     return_20d_min = st.number_input(
@@ -1215,6 +1391,19 @@ def run_streamlit_app():
         'Max(2, 20d ago High) >= Max(200, 31d ago High)', value=True
     )
 
+  with st.sidebar.expander('🛡️ Pro Quality Filters (New)', expanded=False):
+    use_atr_ext_filter = st.checkbox('Cap Extension vs EMA20 (ATR)', value=True)
+    max_ext_atr = st.slider('Max ATR Extension (x)', 1.5, 6.0, 3.2, step=0.2)
+    use_gap_filter = st.checkbox('Cap Gap-Up Trap (%)', value=True)
+    max_gap_pct = st.slider('Max Gap-Up (%)', 2.0, 15.0, 6.0, step=0.5)
+    use_adx_filter = st.checkbox('Require ADX(14) Trend Floor', value=False)
+    min_adx = st.slider('Min ADX(14)', 15, 45, 20, step=1)
+    use_rs_filter = st.checkbox('Require Relative Strength > NIFTY', value=False)
+    min_rs_vs_nifty = st.number_input(
+        'Min RS vs NIFTY (%)', min_value=-20.0, value=0.0, step=0.5
+    )
+    use_nr7_bonus = st.checkbox('NR7 Contraction Score Bonus', value=True)
+
   formula_config = {
       'min_close': min_close,
       'pct_min': pct_min,
@@ -1229,6 +1418,16 @@ def run_streamlit_app():
       'rsi_min': float(rsi_filter),
       'rsi_max': float(rsi_max),
       'accum_min': float(accum_min),
+      'use_atr_ext_filter': use_atr_ext_filter,
+      'max_ext_atr': float(max_ext_atr),
+      'use_gap_filter': use_gap_filter,
+      'max_gap_pct': float(max_gap_pct),
+      'use_adx_filter': use_adx_filter,
+      'min_adx': float(min_adx),
+      'use_rs_filter': use_rs_filter,
+      'min_rs_vs_nifty': float(min_rs_vs_nifty),
+      'use_nr7_bonus': use_nr7_bonus,
+      'history_period': history_period,
   }
 
   st.sidebar.markdown('---')
@@ -1255,7 +1454,7 @@ def run_streamlit_app():
     with st.spinner(f'Downloading data for {len(all_tickers)} stocks...'):
       download_all_market_data.clear()
       st.session_state['master_market_data'] = download_all_market_data(
-          all_tickers
+          all_tickers, history_period=history_period
       )
       st.session_state['live_results'] = pd.DataFrame()
       st.session_state['backtest_history'] = pd.DataFrame()
@@ -1282,6 +1481,7 @@ def run_streamlit_app():
               formula_version,
               formula_config,
               True,
+              nifty_series,
           ): ticker
           for ticker, df in pool.items()
       }
@@ -1407,8 +1607,8 @@ def run_streamlit_app():
       st.caption(
           f'Active Filters → Version: **{bt_version}** | RSI:'
           f' **{rsi_filter}–{int(rsi_max)}** | Vol Mult: **{volume_multiplier}x**'
-          f' | Turnover: **₹{int(turnover_inr):,}** | 500d High:'
-          f' **{use_500d_high}** | Chartink Max: **{use_chartink_max_rule}**'
+          f' | ATR Ext <= **{max_ext_atr}x** | Gap <= **{max_gap_pct}%**'
+          f' | Period: **{history_period}**'
       )
 
       if st.button('🔄 Run 3-Month Backtest Analysis', key='backtest_btn'):
@@ -1425,6 +1625,7 @@ def run_streamlit_app():
               turnover_limit=min_turnover,
               strict_ideal_only=strict_ideal,
               apply_config_to_all_versions=apply_sidebar_cfg,
+              nifty_close_series=nifty_series,
           )
           st.session_state['backtest_history'] = bt_df
 
