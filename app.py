@@ -285,7 +285,7 @@ def analyze_single_ticker(
     ticker,
     df,
     volume_multiplier=2.2,
-    rsi_filter=58,
+    rsi_filter=64,
     turnover_limit=3,
     formula_version='Version 2',
 ):
@@ -336,7 +336,7 @@ def analyze_single_ticker(
     candle_range = df['High'] - df['Low']
     real_body_top = df[['Open', 'Close']].max(axis=1)
     upper_wick = df['High'] - real_body_top
-    df['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
+    df['Wick_Ratio'] = upper_wick / (candle_range + 1e-9)
 
     # --- VERSION 3 SPECIFIC LOGIC ---
     if 'Version 3' in formula_version:
