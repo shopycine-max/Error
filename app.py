@@ -1028,35 +1028,23 @@ def run_streamlit_app():
   nifty_info = cached_nifty_status()
   if nifty_info['is_bullish']:
     st.success(
-        f"### 🟢 NIFTY 50 TREND STATUS: **{nifty_info['status']}**
-
-"
+        f"### 🟢 NIFTY 50 TREND STATUS: **{nifty_info['status']}**\n\n"
         f"**Nifty 50 Close:** ₹{nifty_info['nifty_close']} | **20 EMA:**"
         f" ₹{nifty_info['nifty_ema20']} | **Strength:** +{nifty_info['pct_diff']}%"
-        ' above EMA. **(Take Fresh Long Trades)**
-
-'
+        ' above EMA. **(Take Fresh Long Trades)**\n\n'
         f"🛡️ **Immediate Support (S1):** ₹{nifty_info['s1']} | **20-Day"
-        f" Support (Low):** ₹{nifty_info['sup_20d']}
-
-"
+        f" Support (Low):** ₹{nifty_info['sup_20d']}\n\n"
         f"🎯 **Immediate Resistance (R1):** ₹{nifty_info['r1']} | **20-Day"
         f" Resistance (High):** ₹{nifty_info['res_20d']}"
     )
   else:
     st.error(
-        f"### 🔴 NIFTY 50 TREND STATUS: **{nifty_info['status']}**
-
-"
+        f"### 🔴 NIFTY 50 TREND STATUS: **{nifty_info['status']}**\n\n"
         f"**Nifty 50 Close:** ₹{nifty_info['nifty_close']} | **20 EMA:**"
         f" ₹{nifty_info['nifty_ema20']} | **Weakness:** {nifty_info['pct_diff']}%"
-        ' below EMA. **(Avoid New Long Positions)**
-
-'
+        ' below EMA. **(Avoid New Long Positions)**\n\n'
         f"🛡️ **Immediate Support (S1):** ₹{nifty_info['s1']} | **20-Day"
-        f" Support (Low):** ₹{nifty_info['sup_20d']}
-
-"
+        f" Support (Low):** ₹{nifty_info['sup_20d']}\n\n"
         f"🎯 **Immediate Resistance (R1):** ₹{nifty_info['r1']} | **20-Day"
         f" Resistance (High):** ₹{nifty_info['res_20d']}"
     )
