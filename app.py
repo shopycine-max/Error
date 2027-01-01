@@ -282,24 +282,38 @@ def fetch_mega_nse_universe():
 
 
 def build_v2_pro_conditions(
-    df, volume_multiplier=2.2, rsi_filter=58, turnover_limit=3
+    df, volume_multiplier=2.2, rsi_filter=58, turnover_limit=3, params=None
 ):
+  p = params or {}
+  max_wick = p.get('max_wick', 0.15)
+  min_close_pos = p.get('min_close_pos', 0.80)
+  min_ret_6d = p.get('min_ret_6d', 10.0)
+  max_ret_6d = p.get('max_ret_6d', 30.0)
+  max_rsi = p.get('max_rsi', 72)
+  max_ema_stretch = p.get('max_ema_stretch', 15.0)
+  min_accum = p.get('min_accum', 1.5)
+  use_ema50_trend = p.get('use_ema50_trend', True)
+
   close_pos_ratio = (df['Close'] - df['Low']) / (
       (df['High'] - df['Low']) + 1e-10
   )
 
-  cond_no_wick = df['Wick_Ratio'] <= 0.15
-  cond_close_pos = close_pos_ratio >= 0.80
+  cond_no_wick = df['Wick_Ratio'] <= max_wick
+  cond_close_pos = close_pos_ratio >= min_close_pos
   cond_breakout = df['Close'] > df['High_20_Prev']
   cond_price = df['Close'] >= 20
   cond_day_chg = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
   cond_vol = df['Volume'] > (df['Vol_SMA20'] * volume_multiplier)
-  cond_ret_6d = (df['Return_6d'] >= 10.0) & (df['Return_6d'] <= 30.0)
+  cond_ret_6d = (df['Return_6d'] >= min_ret_6d) & (
+      df['Return_6d'] <= max_ret_6d
+  )
   cond_turnover = df['Turnover'] > (turnover_limit * 10000000)
-  cond_rsi = (df['RSI'] >= rsi_filter) & (df['RSI'] <= 72)
-  cond_trend = (df['Close'] > df['EMA_20']) & (df['EMA_20'] > df['EMA_50'])
-  cond_stretch = df['Close'] <= (df['EMA_20'] * 1.15)
-  cond_accum = df['Accum_Ratio_10d'] >= 1.5
+  cond_rsi = (df['RSI'] >= rsi_filter) & (df['RSI'] <= max_rsi)
+  cond_trend = df['Close'] > df['EMA_20']
+  if use_ema50_trend:
+    cond_trend = cond_trend & (df['EMA_20'] > df['EMA_50'])
+  cond_stretch = df['Close'] <= (df['EMA_20'] * (1 + max_ema_stretch / 100.0))
+  cond_accum = df['Accum_Ratio_10d'] >= min_accum
 
   return (
       cond_price
@@ -324,6 +338,7 @@ def analyze_single_ticker(
     rsi_filter=58,
     turnover_limit=3,
     formula_version='Version 2',
+    v2_pro_params=None,
 ):
   try:
     req_len = 200 if 'Version 3' in formula_version else 50
@@ -442,10 +457,10 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
-    # --- VERSION 2 PRO LOGIC (Extension Cap + Trend Alignment) ---
+    # --- VERSION 2 PRO LOGIC (Editable Extension Cap + Trend Alignment) ---
     elif 'Version 2 Pro' in formula_version:
       df['Signal'] = build_v2_pro_conditions(
-          df, volume_multiplier, rsi_filter, turnover_limit
+          df, volume_multiplier, rsi_filter, turnover_limit, v2_pro_params
       )
     # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
     else:
@@ -605,7 +620,10 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
 # BACKTESTING ENGINE: HISTORICAL SERIAL NO. 1 ROADMAP
 # ==============================================================================
 def run_3month_backtest(
-    master_data, backtest_days=60, formula_version='Version 3'
+    master_data,
+    backtest_days=60,
+    formula_version='Version 3',
+    v2_pro_params=None,
 ):
   if not master_data:
     return pd.DataFrame()
@@ -741,8 +759,13 @@ def run_3month_backtest(
           & cond_breakout
       )
     elif 'Version 2 Pro' in formula_version:
+      p_bt = v2_pro_params or {}
       df_calc['Signal'] = build_v2_pro_conditions(
-          df_calc, volume_multiplier=2.2, rsi_filter=58, turnover_limit=3
+          df_calc,
+          volume_multiplier=2.2,
+          rsi_filter=p_bt.get('min_rsi', 58),
+          turnover_limit=3,
+          params=v2_pro_params,
       )
     else:
       # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
@@ -1205,6 +1228,43 @@ def run_streamlit_app():
       'Minimum Daily Turnover (₹ Crores)', min_value=1, max_value=50, value=3
   )
 
+  v2_pro_params = None
+  if 'Version 2 Pro' in formula_version:
+    with st.sidebar.expander('🛠️ Edit Version 2 Pro Formula', expanded=True):
+      v2_pro_params = {
+          'max_wick': st.slider(
+              'Max Upper Wick Ratio', 0.05, 0.40, 0.15, step=0.01
+          ),
+          'min_close_pos': st.slider(
+              'Min Close Strength (0–1)', 0.50, 0.95, 0.80, step=0.05
+          ),
+          'min_ret_6d': st.number_input(
+              'Min 6-Day Return (%)',
+              min_value=0.0,
+              max_value=50.0,
+              value=10.0,
+              step=1.0,
+          ),
+          'max_ret_6d': st.number_input(
+              'Max 6-Day Return (%)',
+              min_value=5.0,
+              max_value=100.0,
+              value=30.0,
+              step=1.0,
+          ),
+          'min_rsi': rsi_filter,
+          'max_rsi': st.slider('Max RSI', 60, 85, 72),
+          'max_ema_stretch': st.slider(
+              'Max Distance Above EMA 20 (%)', 5.0, 40.0, 15.0, step=1.0
+          ),
+          'min_accum': st.slider(
+              'Min 10d Accum Ratio', 1.0, 3.0, 1.5, step=0.1
+          ),
+          'use_ema50_trend': st.checkbox(
+              'Require EMA 20 > EMA 50', value=True
+          ),
+      }
+
   st.sidebar.markdown('---')
   st.sidebar.header('🔄 Controls')
 
@@ -1261,6 +1321,7 @@ def run_streamlit_app():
               rsi_filter,
               min_turnover,
               formula_version,
+              v2_pro_params,
           ): ticker
           for ticker, df in pool.items()
       }
@@ -1485,6 +1546,7 @@ def run_streamlit_app():
               st.session_state['master_market_data'],
               backtest_days=int(bt_days),
               formula_version=bt_version,
+              v2_pro_params=v2_pro_params,
           )
           st.session_state['backtest_history'] = bt_df
 
