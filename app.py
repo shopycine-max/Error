@@ -408,7 +408,7 @@ def analyze_single_ticker(
       )
     # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
     else:
-      cond_no_wick = df['Wick_Ratio'] <= 0.14
+      cond_no_wick = df['Wick_Ratio'] <= 0.15
       cond_breakout = df['Close'] > df['High_20_Prev']
       cond1 = df['Close'] >= 20
       cond2 = (df['Pct_Change'] >= 1.0) & (df['Pct_Change'] <= 12.0)
