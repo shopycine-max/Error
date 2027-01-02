@@ -726,16 +726,19 @@ def summarize_proximity_win_rates(bt_df):
     return pd.DataFrame()
 
   buckets = [
-      ('🎯 High Chance', 'High Chance'),
-      ('🟡 Watch', 'Watch'),
-      ('⚪ Far', 'Far'),
+      ('🎯 High Chance', lambda s: s.str.contains('High Chance', na=False)),
+      ('🟡 Watch', lambda s: s.str.contains('Watch', na=False)),
+      ('⚪ Far', lambda s: s.str.contains('Far', na=False)),
+      (
+          '❓ No 15m Data (N/A)',
+          lambda s: ~s.str.contains('High Chance|Watch|Far', na=False),
+      ),
   ]
   rows = []
+  series = bt_df['Next-Day Touch Likely'].astype(str)
 
-  for label, token in buckets:
-    sub = bt_df[
-        bt_df['Next-Day Touch Likely'].astype(str).str.contains(token, na=False)
-    ]
+  for label, pred in buckets:
+    sub = bt_df[pred(series)]
     total = len(sub)
     if total == 0:
       rows.append({
@@ -1748,9 +1751,8 @@ def run_streamlit_app():
         st.markdown('#### 📈 Win Rate by Next-Day EMA20 Proximity')
         prox_summary = summarize_proximity_win_rates(bt_history)
         if not prox_summary.empty:
-          p_cols = st.columns(3)
-          for i in range(3):
-            r = prox_summary.iloc[i]
+          p_cols = st.columns(len(prox_summary))
+          for i, r in prox_summary.iterrows():
             p_cols[i].metric(
                 label=r['Proximity Bucket'],
                 value=r['Win Rate (%)'],
