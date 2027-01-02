@@ -637,15 +637,15 @@ def check_next_day_15m_ema_then_trigger(
 
 def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   """
-  Post-close helper: computes the latest completed 15m EMA20, the +-0.50% pullback
-  band [EMA20 * 0.995, EMA20 * 1.005], and flags whether the stock is likely to
-  touch/retest that zone on the next trading day.
+  Post-close helper: estimates whether the stock is likely to touch its
+  previous close 15m EMA20 (±0.50%) band on the next trading day.
+  Returns binary-style decision: High Chance (YES) or Low Chance (NO).
   """
   if symbol_ns not in cache_15m:
     try:
       df_15m = yf.download(
           symbol_ns,
-          period='15d',
+          period='30d',
           interval='15m',
           progress=False,
           session=session,
@@ -666,7 +666,7 @@ def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
 
   df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
   if df_15m.empty or len(df_15m) < 20:
-    return 'N/A', 'N/A', 'N/A'
+    return 'N/A', 'N/A', '🔴 Low Chance (NO - No Data)'
 
   ema_val = float(df_15m['EMA20_15m'].iloc[-1])
   last_close = float(df_15m['Close'].iloc[-1])
@@ -674,15 +674,60 @@ def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   band_high = ema_val * 1.005
   band_str = f'₹{band_low:.2f}–₹{band_high:.2f}'
 
-  dist_pct = ((last_close - ema_val) / ema_val) * 100.0
+  # 1. Distance from current close to the nearest edge of the ±0.50% band
   if band_low <= last_close <= band_high:
-    flag = '🎯 High Chance (In ±0.50%)'
-  elif 0.0 < dist_pct <= 1.5:
-    flag = '🟡 Watch (≤1.5% Above)'
-  elif dist_pct < 0.0 and abs(dist_pct) <= 1.5:
-    flag = '🟡 Watch (≤1.5% Below)'
+    gap_pct = 0.0
+  elif last_close > band_high:
+    gap_pct = ((last_close - band_high) / last_close) * 100.0
   else:
-    flag = '⚪ Far'
+    gap_pct = ((band_low - last_close) / last_close) * 100.0
+
+  # 2. Historical next-day 15m EMA20 (±0.50%) touch rate & avg daily range
+  days = sorted(list(set(df_15m.index.normalize())))
+  touches = 0
+  comparisons = 0
+  daily_ranges = []
+
+  for i in range(len(days) - 1):
+    d_prev = df_15m[df_15m.index.normalize() == days[i]]
+    d_next = df_15m[df_15m.index.normalize() == days[i + 1]]
+    if d_prev.empty or d_next.empty:
+      continue
+
+    prev_ema = float(d_prev['EMA20_15m'].iloc[-1])
+    p_low = prev_ema * 0.995
+    p_high = prev_ema * 1.005
+
+    touched = bool(
+        ((d_next['Low'] <= p_high) & (d_next['High'] >= p_low)).any()
+    )
+    touches += int(touched)
+    comparisons += 1
+
+    day_high = float(d_next['High'].max())
+    day_low = float(d_next['Low'].min())
+    day_close = float(d_next['Close'].iloc[-1])
+    if day_close > 0:
+      daily_ranges.append(((day_high - day_low) / day_close) * 100.0)
+
+  touch_rate = (touches / comparisons * 100.0) if comparisons > 0 else 50.0
+  avg_range_pct = (
+      sum(daily_ranges[-10:]) / len(daily_ranges[-10:])
+      if daily_ranges
+      else 2.0
+  )
+
+  # Binary High Chance (YES) vs Low Chance (NO) decision
+  reachable_by_range = gap_pct <= (avg_range_pct * 1.15)
+  is_high_chance = (
+      (gap_pct <= 1.5 and touch_rate >= 40.0)
+      or (reachable_by_range and touch_rate >= 55.0)
+  )
+
+  if is_high_chance:
+    flag = f'🟢 High Chance (YES - {touch_rate:.0f}%)'
+  else:
+    flag = f'🔴 Low Chance (NO - {touch_rate:.0f}%)'
 
   return f'₹{ema_val:.2f}', band_str, flag
 
@@ -1580,9 +1625,9 @@ def run_streamlit_app():
                     'background-color: rgba(40, 167, 69, 0.35); color: #00ff7f;'
                     ' font-weight: bold'
                 )
-              elif 'Watch' in s:
+              elif 'Low Chance' in s:
                 styles.append(
-                    'background-color: rgba(255, 215, 0, 0.25); color: #ffd700;'
+                    'background-color: rgba(220, 53, 69, 0.30); color: #ff6b6b;'
                     ' font-weight: bold'
                 )
               else:
