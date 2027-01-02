@@ -589,28 +589,44 @@ def _load_15m_with_ema20(symbol_ns, cache_15m, period='60d'):
   return cache_15m.get(symbol_ns, pd.DataFrame())
 
 
-def estimate_next_day_touch_chance(symbol_ns, signal_date, close_price, cache_15m):
+def _compute_ema20_touch_metrics(
+    symbol_ns, cache_15m, period='60d', signal_date=None, close_price=None
+):
   """
-  Estimates whether the stock has High Chance or Low Chance (with %) of
-  touching its previous close 15m EMA20 (±0.50%) band on the next trading day.
+  Shared unified helper for both Live Scanner and Backtest History.
+  Returns: (ema_str, band_str, touch_rate_pct, gap_pct, chance_pct, is_high_chance, has_data)
   """
-  df_15m = _load_15m_with_ema20(symbol_ns, cache_15m, period='60d')
+  df_15m = _load_15m_with_ema20(symbol_ns, cache_15m, period=period)
   if df_15m.empty or len(df_15m) < 20:
-    return '🔴 Low Chance (0% - No Data)'
+    return 'N/A', 'N/A', 0.0, 999.0, 0.0, False, False
 
-  sig_day = pd.Timestamp(signal_date).normalize()
   days = sorted(list(set(df_15m.index.normalize())))
-
-  sig_candles = df_15m[df_15m.index.normalize() == sig_day]
-  if not sig_candles.empty:
+  if signal_date is not None:
+    sig_day = pd.Timestamp(signal_date).normalize()
+    sig_candles = df_15m[df_15m.index.normalize() == sig_day]
+    if sig_candles.empty:
+      return 'N/A', 'N/A', 0.0, 999.0, 0.0, False, False
     ema_val = float(sig_candles['EMA20_15m'].iloc[-1])
+    ref_close = (
+        float(close_price)
+        if close_price is not None
+        else float(sig_candles['Close'].iloc[-1])
+    )
+    eligible_days = [d for d in days if d <= sig_day]
   else:
     ema_val = float(df_15m['EMA20_15m'].iloc[-1])
+    ref_close = (
+        float(close_price)
+        if close_price is not None
+        else float(df_15m['Close'].iloc[-1])
+    )
+    eligible_days = days
 
   band_low = ema_val * 0.995
   band_high = ema_val * 1.005
+  ema_str = f'₹{ema_val:.2f}'
+  band_str = f'₹{band_low:.2f}–₹{band_high:.2f}'
 
-  ref_close = float(close_price) if close_price else float(df_15m['Close'].iloc[-1])
   if band_low <= ref_close <= band_high:
     gap_pct = 0.0
   elif ref_close > band_high:
@@ -621,7 +637,6 @@ def estimate_next_day_touch_chance(symbol_ns, signal_date, close_price, cache_15
   touches = 0
   comparisons = 0
   daily_ranges = []
-  eligible_days = [d for d in days if d <= sig_day] if sig_day in days else days
 
   for i in range(len(eligible_days) - 1):
     d_prev = df_15m[df_15m.index.normalize() == eligible_days[i]]
@@ -645,27 +660,59 @@ def estimate_next_day_touch_chance(symbol_ns, signal_date, close_price, cache_15
     if day_close > 0:
       daily_ranges.append(((day_high - day_low) / day_close) * 100.0)
 
-  touch_rate = (touches / comparisons * 100.0) if comparisons > 0 else 50.0
+  if comparisons == 0:
+    return ema_str, band_str, 0.0, gap_pct, 0.0, False, False
+
+  touch_rate_pct = (touches / comparisons) * 100.0
   avg_range_pct = (
       sum(daily_ranges[-10:]) / len(daily_ranges[-10:])
       if daily_ranges
       else 2.0
   )
 
-  # Combine historical touch rate (65%) + gap reachability (35%) into a % chance
-  gap_penalty = min(35.0, (gap_pct / max(avg_range_pct, 0.5)) * 25.0)
-  chance_pct = max(5.0, min(95.0, round((touch_rate * 0.65) + (35.0 - gap_penalty), 1)))
+  # Gap-adjusted probability (no free +35% floor)
+  gap_factor = max(0.0, 1.0 - (gap_pct / max(avg_range_pct * 1.5, 0.5)))
+  chance_pct = max(
+      5.0,
+      min(95.0, round((touch_rate_pct * 0.75) + (gap_factor * 20.0), 1)),
+  )
 
   reachable_by_range = gap_pct <= (avg_range_pct * 1.15)
   is_high_chance = (
-      (gap_pct <= 1.5 and touch_rate >= 40.0)
-      or (reachable_by_range and touch_rate >= 55.0)
-      or (chance_pct >= 55.0)
+      (gap_pct <= 1.5 and touch_rate_pct >= 50.0)
+      or (reachable_by_range and touch_rate_pct >= 60.0)
+      or (chance_pct >= 60.0)
   )
 
+  return (
+      ema_str,
+      band_str,
+      touch_rate_pct,
+      gap_pct,
+      chance_pct,
+      is_high_chance,
+      True,
+  )
+
+
+def estimate_next_day_touch_chance(symbol_ns, signal_date, close_price, cache_15m):
+  """
+  Backtest helper: returns unified High Chance / Low Chance label with %.
+  """
+  _, _, touch_rate_pct, _, chance_pct, is_high_chance, has_data = (
+      _compute_ema20_touch_metrics(
+          symbol_ns=symbol_ns,
+          cache_15m=cache_15m,
+          period='60d',
+          signal_date=signal_date,
+          close_price=close_price,
+      )
+  )
+  if not has_data:
+    return 'N/A (No 15m Data)'
   if is_high_chance:
-    return f'🟢 High Chance ({chance_pct:.0f}%)'
-  return f'🔴 Low Chance ({chance_pct:.0f}%)'
+    return f'🟢 High Chance ({chance_pct:.0f}% | Hist {touch_rate_pct:.0f}%)'
+  return f'🔴 Low Chance ({chance_pct:.0f}% | Hist {touch_rate_pct:.0f}%)'
 
 
 def check_next_day_15m_ema_then_trigger(
@@ -719,76 +766,31 @@ def check_next_day_15m_ema_then_trigger(
 
 def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   """
-  Post-close helper: estimates whether the stock is likely to touch its
-  previous close 15m EMA20 (±0.50%) band on the next trading day.
-  Returns binary-style decision: High Chance (YES) or Low Chance (NO).
+  Post-close helper for Live Scanner using the same unified metrics as Backtest.
   """
-  df_15m = _load_15m_with_ema20(symbol_ns, cache_15m, period='30d')
-  if df_15m.empty or len(df_15m) < 20:
+  ema_str, band_str, touch_rate_pct, _, chance_pct, is_high_chance, has_data = (
+      _compute_ema20_touch_metrics(
+          symbol_ns=symbol_ns,
+          cache_15m=cache_15m,
+          period='60d',
+          signal_date=None,
+          close_price=None,
+      )
+  )
+  if not has_data:
     return 'N/A', 'N/A', '🔴 Low Chance (NO - No Data)'
 
-  ema_val = float(df_15m['EMA20_15m'].iloc[-1])
-  last_close = float(df_15m['Close'].iloc[-1])
-  band_low = ema_val * 0.995
-  band_high = ema_val * 1.005
-  band_str = f'₹{band_low:.2f}–₹{band_high:.2f}'
-
-  # 1. Distance from current close to the nearest edge of the ±0.50% band
-  if band_low <= last_close <= band_high:
-    gap_pct = 0.0
-  elif last_close > band_high:
-    gap_pct = ((last_close - band_high) / last_close) * 100.0
-  else:
-    gap_pct = ((band_low - last_close) / last_close) * 100.0
-
-  # 2. Historical next-day 15m EMA20 (±0.50%) touch rate & avg daily range
-  days = sorted(list(set(df_15m.index.normalize())))
-  touches = 0
-  comparisons = 0
-  daily_ranges = []
-
-  for i in range(len(days) - 1):
-    d_prev = df_15m[df_15m.index.normalize() == days[i]]
-    d_next = df_15m[df_15m.index.normalize() == days[i + 1]]
-    if d_prev.empty or d_next.empty:
-      continue
-
-    prev_ema = float(d_prev['EMA20_15m'].iloc[-1])
-    p_low = prev_ema * 0.995
-    p_high = prev_ema * 1.005
-
-    touched = bool(
-        ((d_next['Low'] <= p_high) & (d_next['High'] >= p_low)).any()
-    )
-    touches += int(touched)
-    comparisons += 1
-
-    day_high = float(d_next['High'].max())
-    day_low = float(d_next['Low'].min())
-    day_close = float(d_next['Close'].iloc[-1])
-    if day_close > 0:
-      daily_ranges.append(((day_high - day_low) / day_close) * 100.0)
-
-  touch_rate = (touches / comparisons * 100.0) if comparisons > 0 else 50.0
-  avg_range_pct = (
-      sum(daily_ranges[-10:]) / len(daily_ranges[-10:])
-      if daily_ranges
-      else 2.0
-  )
-
-  # Binary High Chance (YES) vs Low Chance (NO) decision
-  reachable_by_range = gap_pct <= (avg_range_pct * 1.15)
-  is_high_chance = (
-      (gap_pct <= 1.5 and touch_rate >= 40.0)
-      or (reachable_by_range and touch_rate >= 55.0)
-  )
-
   if is_high_chance:
-    flag = f'🟢 High Chance (YES - {touch_rate:.0f}%)'
+    flag = (
+        f'🟢 High Chance (YES - {chance_pct:.0f}% | Hist'
+        f' {touch_rate_pct:.0f}%)'
+    )
   else:
-    flag = f'🔴 Low Chance (NO - {touch_rate:.0f}%)'
+    flag = (
+        f'🔴 Low Chance (NO - {chance_pct:.0f}% | Hist {touch_rate_pct:.0f}%)'
+    )
 
-  return f'₹{ema_val:.2f}', band_str, flag
+  return ema_str, band_str, flag
 
 
 def attach_ema20_proximity_columns(df, max_stocks=40):
