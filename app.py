@@ -636,6 +636,8 @@ def _compute_ema20_touch_metrics(
 
   touches = 0
   comparisons = 0
+  up_day_touches = 0
+  up_day_comparisons = 0
   daily_ranges = []
 
   for i in range(len(eligible_days) - 1):
@@ -654,6 +656,15 @@ def _compute_ema20_touch_metrics(
     touches += int(touched)
     comparisons += 1
 
+    prev_open = float(d_prev['Open'].iloc[0])
+    prev_close = float(d_prev['Close'].iloc[-1])
+    prev_ret_pct = (
+        ((prev_close - prev_open) / prev_open) * 100.0 if prev_open > 0 else 0.0
+    )
+    if prev_ret_pct >= 1.5:
+      up_day_touches += int(touched)
+      up_day_comparisons += 1
+
     day_high = float(d_next['High'].max())
     day_low = float(d_next['Low'].min())
     day_close = float(d_next['Close'].iloc[-1])
@@ -664,23 +675,40 @@ def _compute_ema20_touch_metrics(
     return ema_str, band_str, 0.0, gap_pct, 0.0, False, False
 
   touch_rate_pct = (touches / comparisons) * 100.0
+  cond_touch_rate_pct = (
+      (up_day_touches / up_day_comparisons) * 100.0
+      if up_day_comparisons >= 3
+      else touch_rate_pct
+  )
   avg_range_pct = (
       sum(daily_ranges[-10:]) / len(daily_ranges[-10:])
       if daily_ranges
       else 2.0
   )
 
-  # Gap directly scales down the historical touch rate
-  reach_ratio = min(1.0, (avg_range_pct * 0.85) / max(gap_pct, 0.05))
-  chance_pct = max(5.0, min(95.0, round(touch_rate_pct * reach_ratio, 1)))
+  # Blend overall and post-up-day touch rates, then penalize distance vs daily range
+  base_rate = (touch_rate_pct * 0.4) + (cond_touch_rate_pct * 0.6)
+  range_budget = max(avg_range_pct * 0.75, 0.35)
+  gap_penalty = min(60.0, (gap_pct / range_budget) * 35.0)
+  sample_factor = min(1.0, comparisons / 10.0)
 
-  reachable_by_range = gap_pct <= (avg_range_pct * 0.85)
-  is_high_chance = reachable_by_range and (chance_pct >= 65.0)
+  chance_pct = max(
+      5.0,
+      min(90.0, round((base_rate * sample_factor) - gap_penalty, 1)),
+  )
+
+  reachable_by_range = gap_pct <= (avg_range_pct * 0.55)
+  is_high_chance = (
+      comparisons >= 5
+      and reachable_by_range
+      and (cond_touch_rate_pct >= 60.0)
+      and (chance_pct >= 70.0)
+  )
 
   return (
       ema_str,
       band_str,
-      touch_rate_pct,
+      cond_touch_rate_pct,
       gap_pct,
       chance_pct,
       is_high_chance,
