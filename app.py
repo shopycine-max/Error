@@ -338,6 +338,7 @@ def analyze_single_ticker(
     upper_wick = df['High'] - real_body_top
     df['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
 
+    # --- VERSION 3 SPECIFIC LOGIC ---
     if 'Version 3' in formula_version:
       df_w = df[['High']].resample('W-FRI').max()
       w_max_8 = df_w['High'].rolling(8, min_periods=1).max()
@@ -374,6 +375,7 @@ def analyze_single_ticker(
           & cond_weekly
           & cond_ema200
       )
+    # --- VERSION 1 LOGIC ---
     elif 'Version 1' in formula_version or formula_version == 'v1':
       cond_no_wick = df['Wick_Ratio'] <= 0.25
       cond_breakout = df['Close'] > df['High_20_Prev']
@@ -404,6 +406,7 @@ def analyze_single_ticker(
           & cond_no_wick
           & cond_breakout
       )
+    # --- VERSION 2 LOGIC (UPDATED: Max Upper Wick 0.15 & Min 6-Day Return 10.0%) ---
     else:
       cond_no_wick = df['Wick_Ratio'] <= 0.15
       cond_breakout = df['Close'] > df['High_20_Prev']
@@ -558,7 +561,7 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
 
 
 # ==============================================================================
-# 15m EMA 20 (+-0.50%) -> TRIGGER CHECK HELPER (+ RETURN TILL 14:55 IST)
+# 15m EMA 20 (+-0.50%) -> TRIGGER CHECK HELPER
 # ==============================================================================
 def check_next_day_15m_ema_then_trigger(
     symbol_ns, signal_date, next_date, trigger_price, cache_15m
@@ -566,9 +569,7 @@ def check_next_day_15m_ema_then_trigger(
   """
   Checks if on `next_date`, 15m price touches/crosses within +-0.50% of
   `signal_date`'s closing 15m EMA 20, and AFTER that touches/crosses `trigger_price`.
-  Returns: (status, pct_till_1455_str)
-    status: 'Matched' | 'Not Matched' | 'N/A (No 15m Data)'
-    pct_till_1455_str: '+X.XX%' / '-X.XX%' for Matched, else '—'
+  Returns: 'Matched' | 'Not Matched' | 'N/A (No 15m Data)'
   """
   if symbol_ns not in cache_15m:
     try:
@@ -595,7 +596,7 @@ def check_next_day_15m_ema_then_trigger(
 
   df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
   if df_15m.empty:
-    return 'N/A (No 15m Data)', '—'
+    return 'N/A (No 15m Data)'
 
   sig_day = pd.Timestamp(signal_date).normalize()
   nxt_day = pd.Timestamp(next_date).normalize()
@@ -604,14 +605,13 @@ def check_next_day_15m_ema_then_trigger(
   nxt_candles = df_15m[df_15m.index.normalize() == nxt_day].sort_index()
 
   if sig_candles.empty or nxt_candles.empty:
-    return 'N/A (No 15m Data)', '—'
+    return 'N/A (No 15m Data)'
 
   ema_close = float(sig_candles['EMA20_15m'].iloc[-1])
   band_low = ema_close * 0.995
   band_high = ema_close * 1.005
 
   band_touched = False
-  matched = False
   for _, row in nxt_candles.iterrows():
     c_low = float(row['Low'])
     c_high = float(row['High'])
@@ -620,25 +620,87 @@ def check_next_day_15m_ema_then_trigger(
       if (c_low <= band_high) and (c_high >= band_low):
         band_touched = True
         if c_high >= float(trigger_price):
-          matched = True
-          break
+          return 'Matched'
     else:
       if c_high >= float(trigger_price):
-        matched = True
-        break
+        return 'Matched'
 
-  if not matched:
-    return 'Not Matched', '—'
+  return 'Not Matched'
 
-  cutoff_1455 = nxt_day + pd.Timedelta(hours=14, minutes=55)
-  candles_up_to_1455 = nxt_candles[nxt_candles.index <= cutoff_1455]
-  if candles_up_to_1455.empty:
-    candles_up_to_1455 = nxt_candles
 
-  price_1455 = float(candles_up_to_1455['Close'].iloc[-1])
-  trig_val = float(trigger_price)
-  pct_1455 = ((price_1455 - trig_val) / trig_val) * 100 if trig_val > 0 else 0.0
-  return 'Matched', f'{pct_1455:+.2f}%'
+def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
+  """
+  Post-close helper: computes the latest completed 15m EMA20, the 0.50% pullback
+  band [EMA20 * 0.995, EMA20], and flags whether the stock is likely to touch/retest
+  that zone on the next trading day.
+  """
+  if symbol_ns not in cache_15m:
+    try:
+      df_15m = yf.download(
+          symbol_ns,
+          period='15d',
+          interval='15m',
+          progress=False,
+          session=session,
+      )
+      df_15m = flatten_yfinance_df(df_15m)
+      if df_15m is None or df_15m.empty:
+        cache_15m[symbol_ns] = pd.DataFrame()
+      else:
+        df_15m = df_15m.dropna(subset=['Open', 'High', 'Low', 'Close'])
+        idx = pd.to_datetime(df_15m.index)
+        if getattr(idx, 'tz', None) is not None:
+          idx = idx.tz_convert('Asia/Kolkata').tz_localize(None)
+        df_15m.index = idx
+        df_15m['EMA20_15m'] = df_15m['Close'].ewm(span=20, adjust=False).mean()
+        cache_15m[symbol_ns] = df_15m
+    except Exception:
+      cache_15m[symbol_ns] = pd.DataFrame()
+
+  df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
+  if df_15m.empty or len(df_15m) < 20:
+    return 'N/A', 'N/A', 'N/A'
+
+  ema_val = float(df_15m['EMA20_15m'].iloc[-1])
+  last_close = float(df_15m['Close'].iloc[-1])
+  band_low = ema_val * 0.995
+  band_str = f'₹{band_low:.2f}–₹{ema_val:.2f}'
+
+  dist_pct = ((last_close - ema_val) / ema_val) * 100.0
+  if band_low <= last_close <= ema_val * 1.005:
+    flag = '🎯 High Chance (In Band)'
+  elif 0.0 < dist_pct <= 1.5:
+    flag = '🟡 Watch (≤1.5% Above)'
+  elif dist_pct < 0.0 and abs(dist_pct) <= 1.5:
+    flag = '🟡 Watch (≤1.5% Below)'
+  else:
+    flag = '⚪ Far'
+
+  return f'₹{ema_val:.2f}', band_str, flag
+
+
+def attach_ema20_proximity_columns(df, max_stocks=40):
+  if df.empty:
+    return df
+  out = df.copy()
+  cache_15m = {}
+  ema_vals, band_vals, flags = [], [], []
+  for idx, row in out.iterrows():
+    if idx >= max_stocks:
+      ema_vals.append('—')
+      band_vals.append('—')
+      flags.append('—')
+      continue
+    sym_ns = f"{row['Symbol']}.NS"
+    ema_s, band_s, flag_s = get_prev_15m_ema20_proximity(sym_ns, cache_15m)
+    ema_vals.append(ema_s)
+    band_vals.append(band_s)
+    flags.append(flag_s)
+
+  out['Prev 15m EMA20 (₹)'] = ema_vals
+  out['EMA20 Band (0.50%)'] = band_vals
+  out['Next-Day Touch Likely'] = flags
+  return out
 
 
 # ==============================================================================
@@ -708,6 +770,7 @@ def run_3month_backtest(
     candle_range = df_calc['High'] - df_calc['Low']
     real_body_top = df_calc[['Open', 'Close']].max(axis=1)
     upper_wick = df_calc['High'] - real_body_top
+
     df_calc['Wick_Ratio'] = upper_wick / (candle_range + 1e-10)
 
     if 'Version 3' in formula_version:
@@ -720,6 +783,7 @@ def run_3month_backtest(
           .reindex(df_calc.index, method='ffill')
           .fillna(False)
       )
+
       cond_no_wick = df_calc['Wick_Ratio'] <= 0.20
       cond_breakout = df_calc['Close'] > df_calc['High_20_Prev']
       cond1 = df_calc['Close'] >= 20
@@ -925,7 +989,7 @@ def run_3month_backtest(
       next_dt = date_to_next.get(dt)
       if next_dt is not None:
         sym_ns = f"{top_pick['Serial #1 Symbol']}.NS"
-        ema_trigger_status, ret_1455 = check_next_day_15m_ema_then_trigger(
+        ema_trigger_status = check_next_day_15m_ema_then_trigger(
             symbol_ns=sym_ns,
             signal_date=dt,
             next_date=next_dt,
@@ -933,10 +997,9 @@ def run_3month_backtest(
             cache_15m=cache_15m,
         )
       else:
-        ema_trigger_status, ret_1455 = 'N/A (No 15m Data)', '—'
+        ema_trigger_status = 'N/A (No 15m Data)'
 
       top_pick['15m EMA20±0.5% → Trigger'] = ema_trigger_status
-      top_pick['15m Trigger → 2:55 PM (%)'] = ret_1455
       rank_1_history.append(top_pick)
 
   return pd.DataFrame(rank_1_history)
@@ -1323,7 +1386,13 @@ def run_streamlit_app():
     else:
       if st.button('🚀 Run Scanner', key='live_btn'):
         with st.spinner('Searching for breakout setups...'):
-          st.session_state['live_results'] = compute_analytics()
+          raw_res = compute_analytics()
+          if not raw_res.empty:
+            raw_res = raw_res.sort_values(by='Score', ascending=False).reset_index(
+                drop=True
+            )
+            raw_res = attach_ema20_proximity_columns(raw_res, max_stocks=40)
+          st.session_state['live_results'] = raw_res
 
       res_df = st.session_state.get('live_results', pd.DataFrame())
 
@@ -1482,6 +1551,29 @@ def run_streamlit_app():
           return [''] * len(row)
 
         styled_df = res_df.style.apply(highlight_buying, axis=1)
+        if 'Next-Day Touch Likely' in res_df.columns:
+          def highlight_touch_flag(col):
+            styles = []
+            for val in col:
+              s = str(val)
+              if 'High Chance' in s:
+                styles.append(
+                    'background-color: rgba(40, 167, 69, 0.35); color: #00ff7f;'
+                    ' font-weight: bold'
+                )
+              elif 'Watch' in s:
+                styles.append(
+                    'background-color: rgba(255, 215, 0, 0.25); color: #ffd700;'
+                    ' font-weight: bold'
+                )
+              else:
+                styles.append('')
+            return styles
+
+          styled_df = styled_df.apply(
+              highlight_touch_flag, subset=['Next-Day Touch Likely'], axis=0
+          )
+
         st.subheader(f'📊 Active Signals Found: {len(res_df)}')
         st.dataframe(styled_df, hide_index=True)
       else:
@@ -1493,7 +1585,7 @@ def run_streamlit_app():
     st.subheader('📜 Backtested History (Rank #1 Roadmap Stocks)')
     st.caption(
         'Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
-        ' (Based on Next Day PnL% & 15m EMA Trigger Return up to 2:55 PM IST).'
+        ' (Based on Next Day PnL%).'
     )
 
     bt_col1, bt_col2 = st.columns(2)
@@ -1569,7 +1661,6 @@ def run_streamlit_app():
           return [''] * len(row)
 
         target_col = '15m EMA20±0.5% → Trigger'
-        ret_1455_col = '15m Trigger → 2:55 PM (%)'
 
         def highlight_ema_trigger_col(col):
           styles = []
@@ -1586,32 +1677,10 @@ def run_streamlit_app():
               styles.append('')
           return styles
 
-        def highlight_1455_col(col):
-          styles = []
-          for val in col:
-            s = str(val).strip()
-            if s.startswith('+'):
-              styles.append(
-                  'background-color: rgba(40, 167, 69, 0.25); color: #28a745;'
-                  ' font-weight: bold'
-              )
-            elif s.startswith('-'):
-              styles.append(
-                  'background-color: rgba(220, 53, 69, 0.25); color: #dc3545;'
-                  ' font-weight: bold'
-              )
-            else:
-              styles.append('')
-          return styles
-
         styled_bt = bt_history.style.apply(highlight_outcome, axis=1)
         if target_col in bt_history.columns:
           styled_bt = styled_bt.apply(
               highlight_ema_trigger_col, subset=[target_col], axis=0
-          )
-        if ret_1455_col in bt_history.columns:
-          styled_bt = styled_bt.apply(
-              highlight_1455_col, subset=[ret_1455_col], axis=0
           )
 
         st.dataframe(
