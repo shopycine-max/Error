@@ -563,19 +563,12 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
 # ==============================================================================
 # 15m EMA 20 (+-0.50%) -> TRIGGER CHECK HELPER
 # ==============================================================================
-def check_next_day_15m_ema_then_trigger(
-    symbol_ns, signal_date, next_date, trigger_price, cache_15m
-):
-  """
-  Checks if on `next_date`, 15m price touches/crosses within +-0.50% of
-  `signal_date`'s closing 15m EMA 20, and AFTER that touches/crosses `trigger_price`.
-  Returns: (status, ema_str, band_str, touch_flag)
-  """
+def _load_15m_with_ema20(symbol_ns, cache_15m, period='60d'):
   if symbol_ns not in cache_15m:
     try:
       df_15m = yf.download(
           symbol_ns,
-          period='60d',
+          period=period,
           interval='15m',
           progress=False,
           session=session,
@@ -593,8 +586,97 @@ def check_next_day_15m_ema_then_trigger(
         cache_15m[symbol_ns] = df_15m
     except Exception:
       cache_15m[symbol_ns] = pd.DataFrame()
+  return cache_15m.get(symbol_ns, pd.DataFrame())
 
-  df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
+
+def estimate_next_day_touch_chance(symbol_ns, signal_date, close_price, cache_15m):
+  """
+  Estimates whether the stock has High Chance or Low Chance (with %) of
+  touching its previous close 15m EMA20 (±0.50%) band on the next trading day.
+  """
+  df_15m = _load_15m_with_ema20(symbol_ns, cache_15m, period='60d')
+  if df_15m.empty or len(df_15m) < 20:
+    return '🔴 Low Chance (0% - No Data)'
+
+  sig_day = pd.Timestamp(signal_date).normalize()
+  days = sorted(list(set(df_15m.index.normalize())))
+
+  sig_candles = df_15m[df_15m.index.normalize() == sig_day]
+  if not sig_candles.empty:
+    ema_val = float(sig_candles['EMA20_15m'].iloc[-1])
+  else:
+    ema_val = float(df_15m['EMA20_15m'].iloc[-1])
+
+  band_low = ema_val * 0.995
+  band_high = ema_val * 1.005
+
+  ref_close = float(close_price) if close_price else float(df_15m['Close'].iloc[-1])
+  if band_low <= ref_close <= band_high:
+    gap_pct = 0.0
+  elif ref_close > band_high:
+    gap_pct = ((ref_close - band_high) / ref_close) * 100.0
+  else:
+    gap_pct = ((band_low - ref_close) / ref_close) * 100.0
+
+  touches = 0
+  comparisons = 0
+  daily_ranges = []
+  eligible_days = [d for d in days if d <= sig_day] if sig_day in days else days
+
+  for i in range(len(eligible_days) - 1):
+    d_prev = df_15m[df_15m.index.normalize() == eligible_days[i]]
+    d_next = df_15m[df_15m.index.normalize() == eligible_days[i + 1]]
+    if d_prev.empty or d_next.empty:
+      continue
+
+    prev_ema = float(d_prev['EMA20_15m'].iloc[-1])
+    p_low = prev_ema * 0.995
+    p_high = prev_ema * 1.005
+
+    touched = bool(
+        ((d_next['Low'] <= p_high) & (d_next['High'] >= p_low)).any()
+    )
+    touches += int(touched)
+    comparisons += 1
+
+    day_high = float(d_next['High'].max())
+    day_low = float(d_next['Low'].min())
+    day_close = float(d_next['Close'].iloc[-1])
+    if day_close > 0:
+      daily_ranges.append(((day_high - day_low) / day_close) * 100.0)
+
+  touch_rate = (touches / comparisons * 100.0) if comparisons > 0 else 50.0
+  avg_range_pct = (
+      sum(daily_ranges[-10:]) / len(daily_ranges[-10:])
+      if daily_ranges
+      else 2.0
+  )
+
+  # Combine historical touch rate (65%) + gap reachability (35%) into a % chance
+  gap_penalty = min(35.0, (gap_pct / max(avg_range_pct, 0.5)) * 25.0)
+  chance_pct = max(5.0, min(95.0, round((touch_rate * 0.65) + (35.0 - gap_penalty), 1)))
+
+  reachable_by_range = gap_pct <= (avg_range_pct * 1.15)
+  is_high_chance = (
+      (gap_pct <= 1.5 and touch_rate >= 40.0)
+      or (reachable_by_range and touch_rate >= 55.0)
+      or (chance_pct >= 55.0)
+  )
+
+  if is_high_chance:
+    return f'🟢 High Chance ({chance_pct:.0f}%)'
+  return f'🔴 Low Chance ({chance_pct:.0f}%)'
+
+
+def check_next_day_15m_ema_then_trigger(
+    symbol_ns, signal_date, next_date, trigger_price, cache_15m
+):
+  """
+  Checks if on `next_date`, 15m price touches/crosses within +-0.50% of
+  `signal_date`'s closing 15m EMA 20, and AFTER that touches/crosses `trigger_price`.
+  Returns: (status, ema_str, band_str, touch_flag)
+  """
+  df_15m = _load_15m_with_ema20(symbol_ns, cache_15m, period='60d')
   if df_15m.empty:
     return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A'
 
@@ -641,30 +723,7 @@ def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   previous close 15m EMA20 (±0.50%) band on the next trading day.
   Returns binary-style decision: High Chance (YES) or Low Chance (NO).
   """
-  if symbol_ns not in cache_15m:
-    try:
-      df_15m = yf.download(
-          symbol_ns,
-          period='30d',
-          interval='15m',
-          progress=False,
-          session=session,
-      )
-      df_15m = flatten_yfinance_df(df_15m)
-      if df_15m is None or df_15m.empty:
-        cache_15m[symbol_ns] = pd.DataFrame()
-      else:
-        df_15m = df_15m.dropna(subset=['Open', 'High', 'Low', 'Close'])
-        idx = pd.to_datetime(df_15m.index)
-        if getattr(idx, 'tz', None) is not None:
-          idx = idx.tz_convert('Asia/Kolkata').tz_localize(None)
-        df_15m.index = idx
-        df_15m['EMA20_15m'] = df_15m['Close'].ewm(span=20, adjust=False).mean()
-        cache_15m[symbol_ns] = df_15m
-    except Exception:
-      cache_15m[symbol_ns] = pd.DataFrame()
-
-  df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
+  df_15m = _load_15m_with_ema20(symbol_ns, cache_15m, period='30d')
   if df_15m.empty or len(df_15m) < 20:
     return 'N/A', 'N/A', '🔴 Low Chance (NO - No Data)'
 
@@ -944,7 +1003,7 @@ def run_3month_backtest(
       buying_surge_pct = ((curr_vol - avg_vol) / (avg_vol + 1e-10)) * 100
       accum_ratio = (
           float(row['Accum_Ratio_10d'])
-          if pd.notna(row['Accum_Ratio_10d'])
+          if pd.notna(df_calc['Accum_Ratio_10d'].iloc[idx])
           else 1.0
       )
 
@@ -1038,10 +1097,10 @@ def run_3month_backtest(
     if candidates:
       sorted_cands = sorted(candidates, key=lambda x: x['Score'], reverse=True)
       top_pick = dict(sorted_cands[0])
+      sym_ns = f"{top_pick['Serial #1 Symbol']}.NS"
 
       next_dt = date_to_next.get(dt)
       if next_dt is not None:
-        sym_ns = f"{top_pick['Serial #1 Symbol']}.NS"
         ema_trigger_status, ema_str, band_str, touch_flag = (
             check_next_day_15m_ema_then_trigger(
                 symbol_ns=sym_ns,
@@ -1059,8 +1118,16 @@ def run_3month_backtest(
             'N/A',
         )
 
+      chance_label = estimate_next_day_touch_chance(
+          symbol_ns=sym_ns,
+          signal_date=dt,
+          close_price=top_pick['Entry Price (₹)'],
+          cache_15m=cache_15m,
+      )
+
       top_pick['Prev 15m EMA20 (₹)'] = ema_str
       top_pick['EMA20 Band (±0.50%)'] = band_str
+      top_pick['Next-Day Touch Chance'] = chance_label
       top_pick['Prev 15m EMA20 Touch'] = touch_flag
       top_pick['15m EMA20±0.5% → Trigger'] = ema_trigger_status
       rank_1_history.append(top_pick)
@@ -1724,8 +1791,27 @@ def run_streamlit_app():
             ] * len(row)
           return [''] * len(row)
 
+        chance_col = 'Next-Day Touch Chance'
         touch_col = 'Prev 15m EMA20 Touch'
         target_col = '15m EMA20±0.5% → Trigger'
+
+        def highlight_bt_chance_col(col):
+          styles = []
+          for val in col:
+            s = str(val)
+            if 'High Chance' in s:
+              styles.append(
+                  'background-color: rgba(40, 167, 69, 0.35); color: #00ff7f;'
+                  ' font-weight: bold'
+              )
+            elif 'Low Chance' in s:
+              styles.append(
+                  'background-color: rgba(220, 53, 69, 0.30); color: #ff6b6b;'
+                  ' font-weight: bold'
+              )
+            else:
+              styles.append('')
+          return styles
 
         def highlight_bt_touch_col(col):
           styles = []
@@ -1760,6 +1846,10 @@ def run_streamlit_app():
           return styles
 
         styled_bt = bt_history.style.apply(highlight_outcome, axis=1)
+        if chance_col in bt_history.columns:
+          styled_bt = styled_bt.apply(
+              highlight_bt_chance_col, subset=[chance_col], axis=0
+          )
         if touch_col in bt_history.columns:
           styled_bt = styled_bt.apply(
               highlight_bt_touch_col, subset=[touch_col], axis=0
