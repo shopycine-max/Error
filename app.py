@@ -561,31 +561,15 @@ def filter_ideal_breakout_stock(df, formula_version='Version 2'):
 
 
 # ==============================================================================
-# 15m EMA 20 (+-0.50%) -> TRIGGER CHECK & PROXIMITY HELPERS
+# 15m EMA 20 (+-0.50%) -> TRIGGER CHECK HELPER
 # ==============================================================================
-def classify_ema20_proximity(last_close, ema_val):
-  if ema_val <= 0 or pd.isna(last_close) or pd.isna(ema_val):
-    return 'N/A'
-  band_low = ema_val * 0.995
-  band_high = ema_val * 1.005
-  dist_pct = ((last_close - ema_val) / ema_val) * 100.0
-
-  if (band_low <= last_close <= band_high) or (0.0 < dist_pct <= 1.5):
-    return '🎯 High Chance (0–1.5% Above / ±0.5%)'
-  elif -1.5 <= dist_pct < 0.0:
-    return '🟡 Watch (≤1.5% Below)'
-  elif dist_pct > 1.5:
-    return '⛔ Far - Extended (>1.5% Above)'
-  return '⚪ Far - Deep Below (<-1.5%)'
-
-
 def check_next_day_15m_ema_then_trigger(
     symbol_ns, signal_date, next_date, trigger_price, cache_15m
 ):
   """
   Checks if on `next_date`, 15m price touches/crosses within +-0.50% of
   `signal_date`'s closing 15m EMA 20, and AFTER that touches/crosses `trigger_price`.
-  Returns: (status, ema_str, band_str, touch_flag, proximity_flag)
+  Returns: (status, ema_str, band_str, touch_flag)
   """
   if symbol_ns not in cache_15m:
     try:
@@ -612,21 +596,18 @@ def check_next_day_15m_ema_then_trigger(
 
   df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
   if df_15m.empty:
-    return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A', 'N/A'
+    return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A'
 
   sig_day = pd.Timestamp(signal_date).normalize()
   nxt_day = pd.Timestamp(next_date).normalize()
 
-  sig_candles = df_15m[df_15m.index.normalize() == sig_day].sort_index()
+  sig_candles = df_15m[df_15m.index.normalize() == sig_day]
   nxt_candles = df_15m[df_15m.index.normalize() == nxt_day].sort_index()
 
   if sig_candles.empty or nxt_candles.empty:
-    return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A', 'N/A'
+    return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A'
 
   ema_close = float(sig_candles['EMA20_15m'].iloc[-1])
-  sig_close = float(sig_candles['Close'].iloc[-1])
-  proximity_flag = classify_ema20_proximity(sig_close, ema_close)
-
   band_low = ema_close * 0.995
   band_high = ema_close * 1.005
   ema_str = f'₹{ema_close:.2f}'
@@ -646,12 +627,12 @@ def check_next_day_15m_ema_then_trigger(
       if (c_low <= band_high) and (c_high >= band_low):
         band_touched = True
         if c_high >= float(trigger_price):
-          return 'Matched', ema_str, band_str, touch_flag, proximity_flag
+          return 'Matched', ema_str, band_str, touch_flag
     else:
       if c_high >= float(trigger_price):
-        return 'Matched', ema_str, band_str, touch_flag, proximity_flag
+        return 'Matched', ema_str, band_str, touch_flag
 
-  return 'Not Matched', ema_str, band_str, touch_flag, proximity_flag
+  return 'Not Matched', ema_str, band_str, touch_flag
 
 
 def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
@@ -692,7 +673,16 @@ def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   band_low = ema_val * 0.995
   band_high = ema_val * 1.005
   band_str = f'₹{band_low:.2f}–₹{band_high:.2f}'
-  flag = classify_ema20_proximity(last_close, ema_val)
+
+  dist_pct = ((last_close - ema_val) / ema_val) * 100.0
+  if band_low <= last_close <= band_high:
+    flag = '🎯 High Chance (In ±0.50%)'
+  elif 0.0 < dist_pct <= 1.5:
+    flag = '🟡 Watch (≤1.5% Above)'
+  elif dist_pct < 0.0 and abs(dist_pct) <= 1.5:
+    flag = '🟡 Watch (≤1.5% Below)'
+  else:
+    flag = '⚪ Far'
 
   return f'₹{ema_val:.2f}', band_str, flag
 
@@ -719,77 +709,6 @@ def attach_ema20_proximity_columns(df, max_stocks=40):
   out['EMA20 Band (±0.50%)'] = band_vals
   out['Next-Day Touch Likely'] = flags
   return out
-
-
-def summarize_proximity_win_rates(bt_df):
-  if bt_df is None or bt_df.empty or 'Next-Day Touch Likely' not in bt_df.columns:
-    return pd.DataFrame()
-
-  buckets = [
-      ('🎯 High Chance', lambda s: s.str.contains('High Chance', na=False)),
-      ('🟡 Watch', lambda s: s.str.contains('Watch', na=False)),
-      ('⛔ Far - Extended', lambda s: s.str.contains('Far - Extended', na=False)),
-      (
-          '⚪ Far - Deep Below',
-          lambda s: s.str.contains('Far - Deep Below', na=False),
-      ),
-      (
-          '❓ No 15m Data (N/A)',
-          lambda s: ~s.str.contains('High Chance|Watch|Far', na=False),
-      ),
-  ]
-  rows = []
-  series = bt_df['Next-Day Touch Likely'].astype(str)
-
-  for label, pred in buckets:
-    sub = bt_df[pred(series)]
-    total = len(sub)
-    if total == 0:
-      rows.append({
-          'Proximity Bucket': label,
-          'Trades': 0,
-          'Wins': 0,
-          'Losses': 0,
-          'Win Rate (%)': 'N/A',
-          'EMA→Trigger Matched': 'N/A',
-      })
-      continue
-
-    wins = int(
-        sub['Outcome'].astype(str).str.contains('Profit', na=False).sum()
-    )
-    losses = int(
-        sub['Outcome'].astype(str).str.contains('Loss', na=False).sum()
-    )
-    win_rate = round((wins / total) * 100, 1)
-
-    if '15m EMA20±0.5% → Trigger' in sub.columns:
-      valid_trig = sub[
-          sub['15m EMA20±0.5% → Trigger'].isin(['Matched', 'Not Matched'])
-      ]
-      if len(valid_trig) > 0:
-        matched = int(
-            (valid_trig['15m EMA20±0.5% → Trigger'] == 'Matched').sum()
-        )
-        trig_str = (
-            f'{matched}/{len(valid_trig)}'
-            f' ({round((matched / len(valid_trig)) * 100, 1)}%)'
-        )
-      else:
-        trig_str = 'N/A'
-    else:
-      trig_str = 'N/A'
-
-    rows.append({
-        'Proximity Bucket': label,
-        'Trades': total,
-        'Wins': wins,
-        'Losses': losses,
-        'Win Rate (%)': f'{win_rate}%',
-        'EMA→Trigger Matched': trig_str,
-    })
-
-  return pd.DataFrame(rows)
 
 
 # ==============================================================================
@@ -1078,23 +997,18 @@ def run_3month_backtest(
       next_dt = date_to_next.get(dt)
       if next_dt is not None:
         sym_ns = f"{top_pick['Serial #1 Symbol']}.NS"
-        (
-            ema_trigger_status,
-            ema_str,
-            band_str,
-            touch_flag,
-            proximity_flag,
-        ) = check_next_day_15m_ema_then_trigger(
-            symbol_ns=sym_ns,
-            signal_date=dt,
-            next_date=next_dt,
-            trigger_price=top_pick['Entry Price (₹)'],
-            cache_15m=cache_15m,
+        ema_trigger_status, ema_str, band_str, touch_flag = (
+            check_next_day_15m_ema_then_trigger(
+                symbol_ns=sym_ns,
+                signal_date=dt,
+                next_date=next_dt,
+                trigger_price=top_pick['Entry Price (₹)'],
+                cache_15m=cache_15m,
+            )
         )
       else:
-        ema_trigger_status, ema_str, band_str, touch_flag, proximity_flag = (
+        ema_trigger_status, ema_str, band_str, touch_flag = (
             'N/A (No 15m Data)',
-            'N/A',
             'N/A',
             'N/A',
             'N/A',
@@ -1102,7 +1016,6 @@ def run_3month_backtest(
 
       top_pick['Prev 15m EMA20 (₹)'] = ema_str
       top_pick['EMA20 Band (±0.50%)'] = band_str
-      top_pick['Next-Day Touch Likely'] = proximity_flag
       top_pick['Prev 15m EMA20 Touch'] = touch_flag
       top_pick['15m EMA20±0.5% → Trigger'] = ema_trigger_status
       rank_1_history.append(top_pick)
@@ -1672,11 +1585,6 @@ def run_streamlit_app():
                     'background-color: rgba(255, 215, 0, 0.25); color: #ffd700;'
                     ' font-weight: bold'
                 )
-              elif 'Far - Extended' in s:
-                styles.append(
-                    'background-color: rgba(220, 53, 69, 0.25); color: #ff6b6b;'
-                    ' font-weight: bold'
-                )
               else:
                 styles.append('')
             return styles
@@ -1695,9 +1603,8 @@ def run_streamlit_app():
   with tab2:
     st.subheader('📜 Backtested History (Rank #1 Roadmap Stocks)')
     st.caption(
-        'Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at'
-        ' Market Close on Every Trading Day. (Based on Next Day PnL% & Prev 15m'
-        ' EMA20 ±0.50% Touch).'
+        'Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
+        ' (Based on Next Day PnL% & Prev 15m EMA20 ±0.50% Touch).'
     )
 
     bt_col1, bt_col2 = st.columns(2)
@@ -1757,20 +1664,6 @@ def run_streamlit_app():
         col4.metric('Win Rate (%)', f'{win_rate}%')
 
         st.markdown('---')
-        st.markdown('#### 📈 Win Rate by Next-Day EMA20 Proximity')
-        prox_summary = summarize_proximity_win_rates(bt_history)
-        if not prox_summary.empty:
-          p_cols = st.columns(min(len(prox_summary), 5))
-          for i in range(min(len(prox_summary), 5)):
-            r = prox_summary.iloc[i]
-            p_cols[i].metric(
-                label=r['Proximity Bucket'],
-                value=r['Win Rate (%)'],
-                delta=f"{r['Wins']}W / {r['Losses']}L ({r['Trades']} trades)",
-            )
-          st.dataframe(prox_summary, use_container_width=True, hide_index=True)
-
-        st.markdown('---')
 
         def highlight_outcome(row):
           outcome = str(row.get('Outcome', ''))
@@ -1786,32 +1679,8 @@ def run_streamlit_app():
             ] * len(row)
           return [''] * len(row)
 
-        proximity_col = 'Next-Day Touch Likely'
         touch_col = 'Prev 15m EMA20 Touch'
         target_col = '15m EMA20±0.5% → Trigger'
-
-        def highlight_proximity_col(col):
-          styles = []
-          for val in col:
-            s = str(val)
-            if 'High Chance' in s:
-              styles.append(
-                  'background-color: rgba(40, 167, 69, 0.35); color: #00ff7f;'
-                  ' font-weight: bold'
-              )
-            elif 'Watch' in s:
-              styles.append(
-                  'background-color: rgba(255, 215, 0, 0.25); color: #ffd700;'
-                  ' font-weight: bold'
-              )
-            elif 'Far - Extended' in s:
-              styles.append(
-                  'background-color: rgba(220, 53, 69, 0.25); color: #ff6b6b;'
-                  ' font-weight: bold'
-                )
-            else:
-              styles.append('')
-          return styles
 
         def highlight_bt_touch_col(col):
           styles = []
@@ -1846,10 +1715,6 @@ def run_streamlit_app():
           return styles
 
         styled_bt = bt_history.style.apply(highlight_outcome, axis=1)
-        if proximity_col in bt_history.columns:
-          styled_bt = styled_bt.apply(
-              highlight_proximity_col, subset=[proximity_col], axis=0
-          )
         if touch_col in bt_history.columns:
           styled_bt = styled_bt.apply(
               highlight_bt_touch_col, subset=[touch_col], axis=0
