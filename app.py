@@ -569,7 +569,7 @@ def check_next_day_15m_ema_then_trigger(
   """
   Checks if on `next_date`, 15m price touches/crosses within +-0.50% of
   `signal_date`'s closing 15m EMA 20, and AFTER that touches/crosses `trigger_price`.
-  Returns: 'Matched' | 'Not Matched' | 'N/A (No 15m Data)'
+  Returns: (status, ema_str, band_str, touch_flag)
   """
   if symbol_ns not in cache_15m:
     try:
@@ -596,7 +596,7 @@ def check_next_day_15m_ema_then_trigger(
 
   df_15m = cache_15m.get(symbol_ns, pd.DataFrame())
   if df_15m.empty:
-    return 'N/A (No 15m Data)'
+    return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A'
 
   sig_day = pd.Timestamp(signal_date).normalize()
   nxt_day = pd.Timestamp(next_date).normalize()
@@ -605,11 +605,18 @@ def check_next_day_15m_ema_then_trigger(
   nxt_candles = df_15m[df_15m.index.normalize() == nxt_day].sort_index()
 
   if sig_candles.empty or nxt_candles.empty:
-    return 'N/A (No 15m Data)'
+    return 'N/A (No 15m Data)', 'N/A', 'N/A', 'N/A'
 
   ema_close = float(sig_candles['EMA20_15m'].iloc[-1])
   band_low = ema_close * 0.995
   band_high = ema_close * 1.005
+  ema_str = f'₹{ema_close:.2f}'
+  band_str = f'₹{band_low:.2f}–₹{ema_close:.2f}'
+
+  any_band_touch = bool(
+      ((nxt_candles['Low'] <= ema_close) & (nxt_candles['High'] >= band_low)).any()
+  )
+  touch_flag = '✅ Touched' if any_band_touch else '❌ Not Touched'
 
   band_touched = False
   for _, row in nxt_candles.iterrows():
@@ -620,12 +627,12 @@ def check_next_day_15m_ema_then_trigger(
       if (c_low <= band_high) and (c_high >= band_low):
         band_touched = True
         if c_high >= float(trigger_price):
-          return 'Matched'
+          return 'Matched', ema_str, band_str, touch_flag
     else:
       if c_high >= float(trigger_price):
-        return 'Matched'
+        return 'Matched', ema_str, band_str, touch_flag
 
-  return 'Not Matched'
+  return 'Not Matched', ema_str, band_str, touch_flag
 
 
 def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
@@ -989,16 +996,26 @@ def run_3month_backtest(
       next_dt = date_to_next.get(dt)
       if next_dt is not None:
         sym_ns = f"{top_pick['Serial #1 Symbol']}.NS"
-        ema_trigger_status = check_next_day_15m_ema_then_trigger(
-            symbol_ns=sym_ns,
-            signal_date=dt,
-            next_date=next_dt,
-            trigger_price=top_pick['Entry Price (₹)'],
-            cache_15m=cache_15m,
+        ema_trigger_status, ema_str, band_str, touch_flag = (
+            check_next_day_15m_ema_then_trigger(
+                symbol_ns=sym_ns,
+                signal_date=dt,
+                next_date=next_dt,
+                trigger_price=top_pick['Entry Price (₹)'],
+                cache_15m=cache_15m,
+            )
         )
       else:
-        ema_trigger_status = 'N/A (No 15m Data)'
+        ema_trigger_status, ema_str, band_str, touch_flag = (
+            'N/A (No 15m Data)',
+            'N/A',
+            'N/A',
+            'N/A',
+        )
 
+      top_pick['Prev 15m EMA20 (₹)'] = ema_str
+      top_pick['EMA20 Band (0.50%)'] = band_str
+      top_pick['Prev 15m EMA20 Touch'] = touch_flag
       top_pick['15m EMA20±0.5% → Trigger'] = ema_trigger_status
       rank_1_history.append(top_pick)
 
@@ -1388,9 +1405,9 @@ def run_streamlit_app():
         with st.spinner('Searching for breakout setups...'):
           raw_res = compute_analytics()
           if not raw_res.empty:
-            raw_res = raw_res.sort_values(by='Score', ascending=False).reset_index(
-                drop=True
-            )
+            raw_res = raw_res.sort_values(
+                by='Score', ascending=False
+            ).reset_index(drop=True)
             raw_res = attach_ema20_proximity_columns(raw_res, max_stocks=40)
           st.session_state['live_results'] = raw_res
 
@@ -1552,6 +1569,7 @@ def run_streamlit_app():
 
         styled_df = res_df.style.apply(highlight_buying, axis=1)
         if 'Next-Day Touch Likely' in res_df.columns:
+
           def highlight_touch_flag(col):
             styles = []
             for val in col:
@@ -1585,7 +1603,7 @@ def run_streamlit_app():
     st.subheader('📜 Backtested History (Rank #1 Roadmap Stocks)')
     st.caption(
         'Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
-        ' (Based on Next Day PnL%).'
+        ' (Based on Next Day PnL% & Prev 15m EMA20 Touch).'
     )
 
     bt_col1, bt_col2 = st.columns(2)
@@ -1660,7 +1678,25 @@ def run_streamlit_app():
             ] * len(row)
           return [''] * len(row)
 
+        touch_col = 'Prev 15m EMA20 Touch'
         target_col = '15m EMA20±0.5% → Trigger'
+
+        def highlight_bt_touch_col(col):
+          styles = []
+          for val in col:
+            s = str(val)
+            if 'Touched' in s and 'Not' not in s:
+              styles.append(
+                  'background-color: rgba(40, 167, 69, 0.35); color: #00ff7f;'
+                  ' font-weight: bold'
+              )
+            elif 'Not Touched' in s:
+              styles.append(
+                  'background-color: rgba(220, 53, 69, 0.20); color: #ff6b6b;'
+              )
+            else:
+              styles.append('')
+          return styles
 
         def highlight_ema_trigger_col(col):
           styles = []
@@ -1678,6 +1714,10 @@ def run_streamlit_app():
           return styles
 
         styled_bt = bt_history.style.apply(highlight_outcome, axis=1)
+        if touch_col in bt_history.columns:
+          styled_bt = styled_bt.apply(
+              highlight_bt_touch_col, subset=[touch_col], axis=0
+          )
         if target_col in bt_history.columns:
           styled_bt = styled_bt.apply(
               highlight_ema_trigger_col, subset=[target_col], axis=0
