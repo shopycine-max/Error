@@ -670,19 +670,12 @@ def _compute_ema20_touch_metrics(
       else 2.0
   )
 
-  # Gap-adjusted probability (no free +35% floor)
-  gap_factor = max(0.0, 1.0 - (gap_pct / max(avg_range_pct * 1.5, 0.5)))
-  chance_pct = max(
-      5.0,
-      min(95.0, round((touch_rate_pct * 0.75) + (gap_factor * 20.0), 1)),
-  )
+  # Gap directly scales down the historical touch rate
+  reach_ratio = min(1.0, (avg_range_pct * 0.85) / max(gap_pct, 0.05))
+  chance_pct = max(5.0, min(95.0, round(touch_rate_pct * reach_ratio, 1)))
 
-  reachable_by_range = gap_pct <= (avg_range_pct * 1.15)
-  is_high_chance = (
-      (gap_pct <= 1.5 and touch_rate_pct >= 50.0)
-      or (reachable_by_range and touch_rate_pct >= 60.0)
-      or (chance_pct >= 60.0)
-  )
+  reachable_by_range = gap_pct <= (avg_range_pct * 0.85)
+  is_high_chance = reachable_by_range and (chance_pct >= 65.0)
 
   return (
       ema_str,
