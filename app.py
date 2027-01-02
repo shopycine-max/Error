@@ -611,12 +611,12 @@ def check_next_day_15m_ema_then_trigger(
   band_low = ema_close * 0.995
   band_high = ema_close * 1.005
   ema_str = f'₹{ema_close:.2f}'
-  band_str = f'₹{band_low:.2f}–₹{ema_close:.2f}'
+  band_str = f'₹{band_low:.2f}–₹{band_high:.2f}'
 
   any_band_touch = bool(
-      ((nxt_candles['Low'] <= ema_close) & (nxt_candles['High'] >= band_low)).any()
+      ((nxt_candles['Low'] <= band_high) & (nxt_candles['High'] >= band_low)).any()
   )
-  touch_flag = '✅ Touched' if any_band_touch else '❌ Not Touched'
+  touch_flag = '✅ Touched (±0.50%)' if any_band_touch else '❌ Not Touched'
 
   band_touched = False
   for _, row in nxt_candles.iterrows():
@@ -637,9 +637,9 @@ def check_next_day_15m_ema_then_trigger(
 
 def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   """
-  Post-close helper: computes the latest completed 15m EMA20, the 0.50% pullback
-  band [EMA20 * 0.995, EMA20], and flags whether the stock is likely to touch/retest
-  that zone on the next trading day.
+  Post-close helper: computes the latest completed 15m EMA20, the +-0.50% pullback
+  band [EMA20 * 0.995, EMA20 * 1.005], and flags whether the stock is likely to
+  touch/retest that zone on the next trading day.
   """
   if symbol_ns not in cache_15m:
     try:
@@ -671,11 +671,12 @@ def get_prev_15m_ema20_proximity(symbol_ns, cache_15m):
   ema_val = float(df_15m['EMA20_15m'].iloc[-1])
   last_close = float(df_15m['Close'].iloc[-1])
   band_low = ema_val * 0.995
-  band_str = f'₹{band_low:.2f}–₹{ema_val:.2f}'
+  band_high = ema_val * 1.005
+  band_str = f'₹{band_low:.2f}–₹{band_high:.2f}'
 
   dist_pct = ((last_close - ema_val) / ema_val) * 100.0
-  if band_low <= last_close <= ema_val * 1.005:
-    flag = '🎯 High Chance (In Band)'
+  if band_low <= last_close <= band_high:
+    flag = '🎯 High Chance (In ±0.50%)'
   elif 0.0 < dist_pct <= 1.5:
     flag = '🟡 Watch (≤1.5% Above)'
   elif dist_pct < 0.0 and abs(dist_pct) <= 1.5:
@@ -705,7 +706,7 @@ def attach_ema20_proximity_columns(df, max_stocks=40):
     flags.append(flag_s)
 
   out['Prev 15m EMA20 (₹)'] = ema_vals
-  out['EMA20 Band (0.50%)'] = band_vals
+  out['EMA20 Band (±0.50%)'] = band_vals
   out['Next-Day Touch Likely'] = flags
   return out
 
@@ -1014,7 +1015,7 @@ def run_3month_backtest(
         )
 
       top_pick['Prev 15m EMA20 (₹)'] = ema_str
-      top_pick['EMA20 Band (0.50%)'] = band_str
+      top_pick['EMA20 Band (±0.50%)'] = band_str
       top_pick['Prev 15m EMA20 Touch'] = touch_flag
       top_pick['15m EMA20±0.5% → Trigger'] = ema_trigger_status
       rank_1_history.append(top_pick)
@@ -1603,7 +1604,7 @@ def run_streamlit_app():
     st.subheader('📜 Backtested History (Rank #1 Roadmap Stocks)')
     st.caption(
         'Backtest Report of the Stock Ranked Serial No. 1 on the Roadmap at Market Close on Every Trading Day.'
-        ' (Based on Next Day PnL% & Prev 15m EMA20 Touch).'
+        ' (Based on Next Day PnL% & Prev 15m EMA20 ±0.50% Touch).'
     )
 
     bt_col1, bt_col2 = st.columns(2)
