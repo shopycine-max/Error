@@ -570,13 +570,13 @@ def classify_ema20_proximity(last_close, ema_val):
   band_high = ema_val * 1.005
   dist_pct = ((last_close - ema_val) / ema_val) * 100.0
 
-  if band_low <= last_close <= band_high:
-    return '🎯 High Chance (In ±0.50%)'
-  elif 0.0 < dist_pct <= 1.5:
-    return '🟡 Watch (≤1.5% Above)'
-  elif dist_pct < 0.0 and abs(dist_pct) <= 1.5:
+  if (band_low <= last_close <= band_high) or (0.0 < dist_pct <= 1.5):
+    return '🎯 High Chance (0–1.5% Above / ±0.5%)'
+  elif -1.5 <= dist_pct < 0.0:
     return '🟡 Watch (≤1.5% Below)'
-  return '⚪ Far'
+  elif dist_pct > 1.5:
+    return '⛔ Far - Extended (>1.5% Above)'
+  return '⚪ Far - Deep Below (<-1.5%)'
 
 
 def check_next_day_15m_ema_then_trigger(
@@ -728,7 +728,11 @@ def summarize_proximity_win_rates(bt_df):
   buckets = [
       ('🎯 High Chance', lambda s: s.str.contains('High Chance', na=False)),
       ('🟡 Watch', lambda s: s.str.contains('Watch', na=False)),
-      ('⚪ Far', lambda s: s.str.contains('Far', na=False)),
+      ('⛔ Far - Extended', lambda s: s.str.contains('Far - Extended', na=False)),
+      (
+          '⚪ Far - Deep Below',
+          lambda s: s.str.contains('Far - Deep Below', na=False),
+      ),
       (
           '❓ No 15m Data (N/A)',
           lambda s: ~s.str.contains('High Chance|Watch|Far', na=False),
@@ -1668,6 +1672,11 @@ def run_streamlit_app():
                     'background-color: rgba(255, 215, 0, 0.25); color: #ffd700;'
                     ' font-weight: bold'
                 )
+              elif 'Far - Extended' in s:
+                styles.append(
+                    'background-color: rgba(220, 53, 69, 0.25); color: #ff6b6b;'
+                    ' font-weight: bold'
+                )
               else:
                 styles.append('')
             return styles
@@ -1751,8 +1760,9 @@ def run_streamlit_app():
         st.markdown('#### 📈 Win Rate by Next-Day EMA20 Proximity')
         prox_summary = summarize_proximity_win_rates(bt_history)
         if not prox_summary.empty:
-          p_cols = st.columns(len(prox_summary))
-          for i, r in prox_summary.iterrows():
+          p_cols = st.columns(min(len(prox_summary), 5))
+          for i in range(min(len(prox_summary), 5)):
+            r = prox_summary.iloc[i]
             p_cols[i].metric(
                 label=r['Proximity Bucket'],
                 value=r['Win Rate (%)'],
@@ -1794,6 +1804,11 @@ def run_streamlit_app():
                   'background-color: rgba(255, 215, 0, 0.25); color: #ffd700;'
                   ' font-weight: bold'
               )
+            elif 'Far - Extended' in s:
+              styles.append(
+                  'background-color: rgba(220, 53, 69, 0.25); color: #ff6b6b;'
+                  ' font-weight: bold'
+                )
             else:
               styles.append('')
           return styles
